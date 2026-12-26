@@ -4,12 +4,12 @@ import { applyEvent, type Progress } from "../lib/agent/progress";
 import recordedRun from "../lib/agent/recorded-run.json";
 import type { Recording } from "../lib/agent/recording";
 import { soundsUnsure } from "../lib/agent/replies";
-import { runAgent } from "../lib/agent/run";
+import { runAgent, withoutGivingUp } from "../lib/agent/run";
 import { createToolbox } from "../lib/agent/toolbox";
 import type { AgentEvent, AgentRequest, InboxMessage } from "../lib/agent/types";
 import { applyMoves, createEngine, type SlotKey } from "../lib/engine";
 import { createScenario } from "../lib/scenario";
-import { call, fakeModel, httpError } from "./fake-model";
+import { call, fakeModel, httpError, next, type ScriptStep } from "./fake-model";
 
 /** Replies typed by a visitor, and scribes who drop out. */
 
@@ -64,6 +64,71 @@ describe("dropping out", () => {
       // Nothing is left to do, so the AI is not asked for more steps.
       if (!fails) expect(events.filter((e) => e.type === "tool_call")).toHaveLength(2);
     }
+  });
+});
+
+describe("after a drop-out, the agent keeps asking", () => {
+  // One covered sitting for each session where a replacement may be needed.
+  const sittings = createEngine(approved).coverage().sittings.filter((s) => s.label === "Covered");
+  const sessions = [...new Map(sittings.map((s) => [s.slotKey, s])).values()];
+  const budget = draft.settings.messageBudget;
+
+  /** Right only if the sitting is covered, or nobody useful is unasked, or the messages are used up. */
+  function expectTriedEverything(events: AgentEvent[], end: Progress) {
+    const asked = events.filter((e) => e.type === "message_sent").length;
+    const engine = createEngine(end.state);
+    const waiting = new Set(engine.coverage().sittings.filter((s) => s.label === "Waiting for reply").map((s) => s.slotKey));
+    const unasked = engine
+      .rankQuestions()
+      .filter((q) => waiting.has(q.slotKey) && !end.inbox.some((m) => m.scribeId === q.scribeId && m.slotKey === q.slotKey));
+    expect(asked).toBeLessThanOrEqual(budget);
+    if (asked < budget) expect(unasked.map((q) => `${q.scribeId} ${q.slotKey}`)).toEqual([]);
+    return asked;
+  }
+  const dropOut = (s: (typeof sittings)[number]): AgentRequest => ({
+    trigger: "scribe_dropped_out", state: approved, rejected: [], messagesSent: 0,
+    inbox: [...first.end.inbox, typed(s.scribeId!, s.slotKey, "Sorry, I can't come.")],
+  });
+
+  it.each(sessions.map((s) => [s.slotKey, s] as const))("with the rules, on %s", (_, sitting) => {
+    const { events, end } = rules(dropOut(sitting));
+    expectTriedEverything(events, end);
+  });
+
+  it("with the AI, on the day where it used to stop after two", async () => {
+    const request = dropOut(sessions.find((s) => s.slotKey === "2027-02-12|PM")!);
+    // This model gives up or proposes too early whenever it can. Code sends it back to ask.
+    const lazy: ScriptStep[] = [() => [call("read_replies"), call("find_smallest_fix")], ...Array.from({ length: 11 }, () => next)];
+    lazy.splice(2, 0, () => "There is no substitute.");
+    const events: AgentEvent[] = [];
+    await runAgent(request, { models: ["a"], callModel: fakeModel(lazy).callModel, emit: (e) => events.push(e), retryDelayMs: 0 });
+    const end = events.reduce(applyEvent, { state: approved, inbox: request.inbox, messagesSent: 0 });
+    expect(expectTriedEverything(events, end)).toBeGreaterThan(2);
+    expect(events.some((e) => e.type === "takeover")).toBe(false);
+  });
+
+  it("asks somebody else when a visitor stays unsure", () => {
+    // Somebody who has not had a follow-up yet.
+    const sitting = sittings.find((s) => s.slotKey === "2027-02-12|PM" && !first.end.inbox.some((m) => m.scribeId === s.scribeId))!;
+    const request = dropOut(sitting);
+    const { events, end } = rules({ ...request, inbox: [...first.end.inbox, typed(sitting.scribeId!, sitting.slotKey, "Maybe after 2? Not sure now.")] });
+    const asked = events.flatMap((e) => (e.type === "message_sent" ? [e.message.scribeId] : []));
+    expect(asked[0]).toBe(sitting.scribeId);
+    expect(new Set(asked).size).toBeGreaterThan(1);
+    expectTriedEverything(events, end);
+  });
+
+  it("says who is left, and never that there is no substitute", () => {
+    const few = { ...approved, settings: { ...approved.settings, messageBudget: 1, maxMoves: 0 } };
+    const { events } = rules({ ...dropOut(sessions.find((s) => s.slotKey === "2027-02-12|PM")!), state: few });
+    const end = events.find((e) => e.type === "needs_human")!;
+    expect(end.text).toMatch(/1 sitting still waits for a clear yes\. \d+ more scribes could still be asked, but this run has no messages left\./);
+
+    for (const claim of ["There is no substitute.", "We could not find another scribe, so an exam must move.", "Nobody else can come.", "No other scribe is free."]) {
+      expect(withoutGivingUp(`Checking replies. ${claim}`)).toBe("Checking replies.");
+    }
+    expect(withoutGivingUp("Seven sittings have no scribe.")).toBe("Seven sittings have no scribe.");
+    expect(withoutGivingUp("Look for a replacement for Arjun.")).toBe("Look for a replacement for Arjun.");
   });
 });
 

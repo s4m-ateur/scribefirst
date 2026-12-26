@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { expectCorrectEnd, play } from "./failure-helpers";
 import { goodRun, httpError } from "./fake-model";
 
-const goodSteps = 6;
+/** How many steps the unbroken run really takes. */
+const goodSteps = (await play(goodRun)).model.models.length;
 const kinds: [string, () => Error][] = [
   ["overload", () => httpError(503)],
   ["rate limit", () => Object.assign(new Error('"retryDelay":"37s"'), { status: 429 })],

@@ -4,7 +4,7 @@ import { expectCorrectEnd, fresh, play, startOf } from "./failure-helpers";
 import { goodRun, type ScriptStep } from "./fake-model";
 
 /** After an interruption the model reads first, then goes on as usual. */
-const resumed: ScriptStep[] = [goodRun[2], goodRun[3], goodRun[4], goodRun[5]];
+const resumed: ScriptStep[] = goodRun.slice(2);
 
 describe("a lost connection", async () => {
   const { events: whole } = await play(goodRun);

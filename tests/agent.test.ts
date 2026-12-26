@@ -4,7 +4,7 @@ import { allowRun, RUNS_PER_WINDOW } from "../lib/agent/limits";
 import { checkQuote, clearFacts, weekdayDate } from "../lib/agent/replies";
 import { parseRequest } from "../lib/agent/request";
 import { runAgent, systemPrompt, toolDeclarations } from "../lib/agent/run";
-import { createToolbox, withoutNumbers } from "../lib/agent/toolbox";
+import { createToolbox, messageText, withoutNumbers, type Toolbox } from "../lib/agent/toolbox";
 import type { AgentEvent, AgentRequest, InboxMessage } from "../lib/agent/types";
 import { createEngine, slotKey } from "../lib/engine";
 import { createScenario } from "../lib/scenario";
@@ -154,6 +154,16 @@ describe("reading replies by plain rules", () => {
   });
 });
 
+/** Asks and saves until nobody useful is left to ask or the messages are used up. */
+function askEveryone(tools: Toolbox) {
+  while (tools.toAsk() > 0) {
+    const { askThese } = tools.run("rank_questions", {}).data as { askThese: { scribeId: string; date: string; slot: string }[] };
+    for (const { scribeId, date, slot } of askThese) tools.run("message_scribe", { scribeId, date, slot, text: "" });
+    tools.run("read_replies", {});
+    for (const { replyId, day, status, quote } of tools.unsaved()) tools.run("record_availability", { replyId, day, status, quote });
+  }
+}
+
 describe("messages", () => {
   const ask = (tools: ReturnType<typeof box>["tools"], scribeId: string, date: string, slot: string) =>
     tools.run("message_scribe", { scribeId, date, slot, text: "Can you help?" });
@@ -179,11 +189,18 @@ describe("messages", () => {
     expect((tools.run("rank_questions", {}).data as { askThese: unknown[] }).askThese).toEqual([]);
   });
 
-  it("adds the date itself and drops numbers the model wrote", () => {
+  it("sends short, natural messages, and code fills in the date and time", () => {
     const { tools, events } = box();
-    tools.run("message_scribe", { scribeId: "s01", date: "2027-02-11", slot: "PM", text: "Please help 3 students on 12 March. Can you come?" });
+    tools.run("message_scribe", { scribeId: "s01", date: "2027-02-11", slot: "PM", text: "Hi Meera, are you free to write for a student on {when}?" });
     const sent = events.find((e) => e.type === "message_sent")!;
-    expect(sent.message.text).toBe("Can you come? Exam: Thu 11 Feb, afternoon, 2 pm to 6 pm.");
+    expect(sent.message.text).toBe("Hi Meera, are you free to write for a student on Thu 11 Feb, 2 pm to 6 pm?");
+
+    const when = "Fri 12 Feb, 2 pm to 6 pm";
+    const standard = "Hi Chitra, could you be a scribe for a student on Fri 12 Feb, 2 pm to 6 pm?";
+    for (const bad of ["", "Hi Chitra, can you come?", "Hi Bilal, can you come on {when}?", "Hi Chitra, can you help 3 students on {when}?", "Hi Chitra, come on {when}.", `Hi Chitra, ${"please ".repeat(30)}come on {when}?`]) {
+      expect(messageText(bad, "Chitra", when, false)).toBe(standard);
+    }
+    expect(messageText("", "Chitra", when, true)).toBe("Hi Chitra, can you come on Fri 12 Feb, 2 pm to 6 pm, yes or no?");
     expect(withoutNumbers("It fixes seven sittings. It is a small change.")).toBe("It is a small change.");
   });
 
@@ -204,20 +221,24 @@ describe("proposing", () => {
     const wrong = box();
     expect(wrong.tools.run("propose_plan", { moves: best.moves, ...expected, expectedWaiting: 0 }).ok).toBe(false);
     expect(wrong.events).toEqual([]);
-    const right = box();
-    right.tools.run("propose_plan", { moves: best.moves, ...expected });
+    const right = box({ messagesSent: 6 });
     expect(right.tools.run("propose_plan", { moves: best.moves, ...expected }).ok).toBe(true);
     expect(right.events).toEqual([{ type: "proposal", moves: best.moves, before: best.before, after: best.after, by: "ai" }]);
   });
 
-  it("reminds the agent once to ask about sittings that would still wait", () => {
+  it("holds a plan back for as long as a useful scribe is unasked and messages remain", () => {
     const { tools, events } = box();
     const plan = { moves: best.moves, ...expected };
-    const held = tools.run("propose_plan", plan);
-    expect(held.ok).toBe(false);
-    expect(held.data.stillWaiting).toHaveLength(best.after.waiting);
+    for (let i = 0; i < 3; i++) {
+      const held = tools.run("propose_plan", plan);
+      expect(held.ok).toBe(false);
+      expect(held.data.askThese).toHaveLength(best.after.waiting);
+    }
     expect(events).toEqual([]);
-    expect(tools.run("propose_plan", plan).ok).toBe(true);
+    askEveryone(tools);
+    const [after] = tools.run("find_smallest_fix", {}).data.plans as { moves: { examId: string; toDate: string; toSlot: string }[]; after: { noScribe: number; waiting: number } }[];
+    const moves = after.moves.map(({ examId, toDate, toSlot }) => ({ examId, toDate, toSlot }));
+    expect(tools.run("propose_plan", { moves, expectedNoScribe: after.after.noScribe, expectedWaiting: after.after.waiting }).ok).toBe(true);
   });
 
   it("never proposes while a reply is unread", () => {
@@ -262,7 +283,6 @@ describe("proposing", () => {
       tools.run(
         "propose_plan",
         { moves: plan.moves.map(({ examId, toDate, toSlot }) => ({ examId, toDate, toSlot })), expectedNoScribe: plan.after.noScribe, expectedWaiting: plan.after.waiting },
-        true,
       );
     const saturday = tools.run("find_smallest_fix", {}).data.plans as Found;
     expect(saturday[0].moves.some((m) => m.weekday === "Saturday")).toBe(true);
@@ -273,7 +293,8 @@ describe("proposing", () => {
     expect(propose(saturday).summary).toContain("goes against your reason");
     const plans = search.data.plans as Found;
     expect(plans.flatMap((p) => p.moves).some((m) => m.weekday === "Saturday")).toBe(false);
-    expect(propose(plans).ok).toBe(true);
+    askEveryone(tools);
+    expect(propose(tools.run("find_smallest_fix", {}).data.plans as Found).ok).toBe(true);
     expect(events.at(-1)).toMatchObject({ type: "proposal", avoid: { weekdays: ["Saturday"] } });
   });
 
@@ -340,27 +361,24 @@ describe("the agent loop", () => {
     expect(types).toContain("proposal");
   });
 
-  it("stops after 10 turns, and the rules finish", async () => {
+  it("stops after 12 turns, and the rules finish", async () => {
     const { types, used } = await play(Array.from({ length: 20 }, () => () => [call("check_shortages")]));
-    expect(used).toHaveLength(10);
+    expect(used).toHaveLength(12);
     expect(types).toContain("takeover");
     expect(types.at(-3)).toBe("proposal");
   });
 
-  it("tells the model when to finish, and does not hold back a late plan", async () => {
-    const plan = () => [
-      call("propose_plan", { moves: best.moves, expectedNoScribe: best.after.noScribe, expectedWaiting: best.after.waiting }),
-    ];
-    const hints: unknown[] = [];
-    const check: ScriptStep = (seen) => {
-      hints.push(seen.check_shortages?.finishNow);
-      return [call("check_shortages")];
-    };
-    const { types, used } = await play([...Array.from({ length: 9 }, () => check), plan]);
-    expect(hints[6]).toBeUndefined();
-    expect(hints[7]).toContain("propose_plan");
-    expect(used).toHaveLength(10);
-    expect(types.slice(-3)).toEqual(["proposal", "tool_result", "done"]);
+  it("near the end, still tells the model to ask, or to propose when nobody is left to ask", async () => {
+    for (const [messagesSent, hint] of [[0, "Message everyone"], [6, "propose_plan"]] as const) {
+      const hints: unknown[] = [];
+      const check: ScriptStep = (seen) => {
+        hints.push(seen.check_shortages?.finishNow);
+        return [call("check_shortages")];
+      };
+      await play(Array.from({ length: 12 }, () => check), { messagesSent });
+      expect(hints[8]).toBeUndefined();
+      expect(hints[9]).toContain(hint);
+    }
   });
 
   it("survives unknown tools and wrong arguments", async () => {

@@ -14,7 +14,7 @@ import {
   type SlotKey,
   type TimetableState,
 } from "../engine";
-import { formatWhen, plural, SLOT_TIMES } from "../format";
+import { formatDate, formatWhen, plural, SLOT_TIMES } from "../format";
 import { allows, describeAvoid, weekdayOf, type Avoid } from "./avoid";
 import { applyEvent } from "./progress";
 import { checkQuote, clearFacts, isOpenDate, mentionsWeekday, soundsUnsure, WEEKDAY_NAMES, weekdayDate, type ReplyFact } from "./replies";
@@ -47,13 +47,13 @@ export const TOOLS = {
   },
   message_scribe: {
     description:
-      "Sends one short message to a scribe about one session. Uses one message from the budget. The app adds the date and time to your text. Use it again for the same scribe and session only to follow up on an unclear reply.",
+      "Sends one short message to a scribe about one session. Uses one message from the budget. Use it again for the same scribe and session only to follow up on an unclear reply.",
     schema: z.object({
       why,
       scribeId: z.string().max(40),
       date,
       slot,
-      text: z.string().max(MAX_MESSAGE).describe("A friendly, plain question about writing exam answers for a student. Say \"at the time below\", because the app adds the date and time under it."),
+      text: z.string().max(MAX_MESSAGE).describe("One short, natural question with the scribe's name and {when}, which the app replaces with the date and time. First message: \"Hi Chitra, could you be a scribe for a student on {when}?\" Follow-up: \"Hi Chitra, can you come on {when}, yes or no?\""),
     }),
   },
   read_replies: {
@@ -122,6 +122,19 @@ export const withoutNumbers = (text: string): string =>
     .replace(/\s+/g, " ")
     .trim();
 
+/**
+ * The words sent to a scribe. The model writes the sentence and code fills in the
+ * date and time. A text without {when}, without the name, too long or with its own
+ * numbers is replaced by a standard question.
+ */
+export function messageText(text: string, name: string, when: string, followUp: boolean): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  const usable =
+    clean.split("{when}").length === 2 && clean.includes(name) && clean.endsWith("?") && clean.length <= 140 && !NUMBER.test(clean);
+  const standard = followUp ? `Hi ${name}, can you come on {when}, yes or no?` : `Hi ${name}, could you be a scribe for a student on {when}?`;
+  return (usable ? clean : standard).replace("{when}", () => when);
+}
+
 const short = (c: Counts) => ({ total: c.total, covered: c.covered, waiting: c.waiting, noScribe: c.noScribe });
 const samePlan = (a: Move[], b: Move[]) => {
   const key = (list: Move[]) => list.map((m) => `${m.examId}>${m.toDate}|${m.toSlot}`).sort().join();
@@ -129,8 +142,7 @@ const samePlan = (a: Move[], b: Move[]) => {
 };
 
 export interface Toolbox {
-  /** `hurry` is true when few steps or little time is left, so the agent is not sent back to ask more. */
-  run(name: ToolName, args: unknown, hurry?: boolean): Outcome;
+  run(name: ToolName, args: unknown): Outcome;
   /** From now on the rule-based planner uses the tools, and plans are marked as its own. */
   switchToRules(): void;
   readonly proposed: boolean;
@@ -141,6 +153,11 @@ export interface Toolbox {
   /** True when some allowed plan would improve the timetable. */
   canHelp(): boolean;
   counts(): Counts;
+  /** How many scribes should be asked now: useful, not asked yet, and within the message budget. */
+  toAsk(): number;
+  /** Useful scribes for the waiting sittings who were never asked, whatever the budget. */
+  neverAsked(): number;
+  readonly messagesLeft: number;
   /** True when no plan helps, no reply is open and nobody is worth asking. */
   finished(): boolean;
 }
@@ -151,8 +168,6 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
   let engine: Engine = createEngine(state);
   let budget = Math.max(0, state.settings.messageBudget - request.messagesSent);
   let proposed = false;
-  let reminded = false;
-  let hurrying = false;
   let avoid: Avoid | null = null;
   let askedForLimits = false;
   let planner: "ai" | "rules" = "ai";
@@ -239,7 +254,9 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
 
   /**
    * Who is worth asking: one scribe for each sitting that would still wait once
-   * the best plan is approved, minus the questions already open.
+   * the best plan is approved, minus the questions already open. Once somebody
+   * has said no to a session, one extra scribe is asked, so that finding a
+   * replacement takes fewer rounds.
    */
   function worthAsking() {
     const { counts, sittings } = engine.coverage();
@@ -248,14 +265,21 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
     for (const s of plan ? plan.waiting : sittings.filter((x) => x.label === "Waiting for reply")) {
       need.set(s.slotKey, (need.get(s.slotKey) ?? 0) + 1);
     }
+    const spare = new Set<SlotKey>();
+    for (const key of need.keys()) {
+      const saidNo = state.scribes.some((s) => s.availability[key]?.status === "busy" && s.availability[key]?.source === "reply");
+      if (!saidNo) continue;
+      need.set(key, need.get(key)! + 1);
+      spare.add(key);
+    }
     for (const m of inbox) {
-      // Open: a reply not read yet, or a question that the visitor has not answered.
-      const open = m.from === "scribe" ? !m.read : m === threadOf(m.scribeId, m.slotKey).at(-1);
+      // Only an unread reply counts as open. A visitor may never answer, so the agent does not wait for one.
+      const open = m.from === "scribe" && !m.read;
       if (open && need.has(m.slotKey)) need.set(m.slotKey, need.get(m.slotKey)! - 1);
     }
     const events = schoolEventKeys(state);
     const answered = new Set(unsaved().map((f) => `${f.scribe.id}|${f.key}`));
-    const picked: { scribe: Scribe; key: SlotKey; couldTake: number; followUp: boolean }[] = [];
+    const picked: { scribe: Scribe; key: SlotKey; couldTake: number; followUp: boolean; spare: boolean }[] = [];
     const questions = engine.rankQuestions();
     for (const [key, wanted] of need) {
       const useful = questions.filter((q) => q.slotKey === key && !answered.has(`${q.scribeId}|${key}`));
@@ -267,12 +291,14 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       // Prefer somebody who is not being asked about another session as well.
       const chosen = (id: string) => (picked.some((p) => p.scribe.id === id) ? 1 : 0);
       fresh.sort((a, b) => chosen(a.scribeId) - chosen(b.scribeId));
-      for (const q of [...unclear, ...fresh].slice(0, Math.max(0, wanted))) {
+      for (const [i, q] of [...unclear, ...fresh].slice(0, Math.max(0, wanted)).entries()) {
         const scribe = scribeOf(q.scribeId)!;
         if (effectiveAvailability(scribe, key, events).status !== "unknown") continue;
-        picked.push({ scribe, key, couldTake: q.score, followUp: unclear.includes(q) });
+        picked.push({ scribe, key, couldTake: q.score, followUp: unclear.includes(q), spare: spare.has(key) && i > 0 && i === wanted - 1 });
       }
     }
+    // Extra questions come last, so that they never use up a message that another sitting needs.
+    picked.sort((a, b) => Number(a.spare) - Number(b.spare));
     return { need, picked: picked.slice(0, budget) };
   }
 
@@ -345,13 +371,12 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       }
 
       budget--;
-      const body = withoutNumbers(args.text) || "Could you write for a student who needs a scribe?";
       const message = receive({
         id: `m${nextId++}`,
         scribeId: scribe.id,
         slotKey: key,
         from: "coordinator",
-        text: `${body} Exam: ${formatWhen(args.date, args.slot)}, ${SLOT_TIMES[args.slot]}.`,
+        text: messageText(args.text, scribe.name, `${formatDate(args.date)}, ${SLOT_TIMES[args.slot]}`, sent > 0),
         read: true,
       });
       emit({ type: "message_sent", message });
@@ -360,7 +385,7 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       return {
         ok: true,
         summary: `${sent > 0 ? "Asked again:" : "Asked"} ${scribe.name} about ${formatWhen(args.date, args.slot)}.`,
-        data: { sent: true, messagesLeft: budget, ...(visitorAnswers && { note: "This scribe will answer later. Do not wait for it." }) },
+        data: { sent: true, messagesLeft: budget, ...(visitorAnswers && { note: "This scribe will answer later. Do not wait. Ask the next scribe." }) },
       };
     },
 
@@ -510,21 +535,17 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       if (request.rejected.length === 0 && top && rank(after, args.moves.length) > rank(top.after, top.moves.length)) {
         return fail("Plan held back: a better plan exists.", "find_smallest_fix returns a better plan. Propose that one.");
       }
-      // Reminds once. After that the agent may decide that asking more is not worth it.
-      const unasked = plan.waiting.filter((s) => !inbox.some((m) => m.slotKey === s.slotKey));
-      if (!reminded && !hurrying && budget > 0 && unasked.length > 0) {
-        reminded = true;
+      // An exam moves only when asking cannot help any more.
+      const ask = askThese();
+      if (ask.length > 0) {
         return {
           ok: false,
-          summary: `Plan held back: ${plural(unasked.length, "sitting", "sittings")} would still wait, and there are messages left.`,
+          summary: `Plan held back: ${plural(ask.length, "useful scribe has", "useful scribes have")} not been asked yet.`,
           data: {
             rejected: true,
-            reason: "Some sittings would still wait after this plan. Ask about them now, or propose the plan again if asking is not useful.",
+            reason: "Message everyone in askThese and call read_replies in the same step. Then save the clear answers.",
             messagesLeft: budget,
-            stillWaiting: unasked.map((s) => {
-              const [d, sl] = s.slotKey.split("|");
-              return { date: d, slot: sl, scribeToAsk: s.scribeId, name: scribeOf(s.scribeId!)?.name };
-            }),
+            askThese: ask,
           },
         };
       }
@@ -535,8 +556,7 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
   };
 
   return {
-    run(name, args, hurry = false) {
-      hurrying = hurry;
+    run(name, args) {
       const parsed = TOOLS[name].schema.safeParse(args ?? {});
       const outcome = parsed.success
         ? (handlers[name] as (a: unknown) => Outcome)(parsed.data)
@@ -561,6 +581,14 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       !inbox.some((m) => m.from === "scribe" && !m.read) &&
       unsaved().length === 0 &&
       worthAsking().picked.length === 0,
+    toAsk: () => worthAsking().picked.length,
+    neverAsked: () => {
+      const waiting = new Set(engine.coverage().sittings.flatMap((s) => (s.label === "Waiting for reply" ? [s.slotKey] : [])));
+      return engine.rankQuestions().filter((q) => waiting.has(q.slotKey) && threadOf(q.scribeId, q.slotKey).length === 0).length;
+    },
+    get messagesLeft() {
+      return budget;
+    },
     counts: () => engine.coverage().counts,
   };
 }

@@ -47,7 +47,7 @@ export function ReplyAsScribe({
 
   return (
     <section aria-labelledby="reply-title" className="rounded-md border border-line bg-surface p-4 md:p-6">
-      <h2 id="reply-title" className="text-xl font-bold">
+      <h2 id="reply-title" tabIndex={-1} className="scroll-mt-6 text-xl font-bold">
         Reply as a scribe
       </h2>
       <p>Type any answer. The agent reads it and plans again.</p>

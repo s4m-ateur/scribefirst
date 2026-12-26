@@ -160,6 +160,13 @@ export function ScribeFirst() {
     document.getElementById("details-title")?.focus();
   }
 
+  const canReply = agent.events.length > 0 || agent.inbox.length > 0;
+  function goToReply() {
+    const title = document.getElementById("reply-title");
+    title?.focus({ preventScroll: true });
+    title?.scrollIntoView({ block: "start" });
+  }
+
   // Wide screens show the details beside the timetable. Smaller ones show them under the selected week or exam.
   const wide = useMedia("(min-width: 1280px)", true);
   const phone = useMedia("(max-width: 767px)", false);
@@ -199,6 +206,7 @@ export function ScribeFirst() {
               <Button primary={!result} onClick={runCheck} disabled={agent.running} aria-busy={agent.running}>
                 {agent.running ? "Checking…" : "Check timetable"}
               </Button>
+              {canReply && !agent.running && <Button onClick={goToReply}>Reply as a scribe</Button>}
               {(state !== DRAFT || agent.events.length > 0) && <Button onClick={reset}>Reset demo</Button>}
             </div>
           </section>
@@ -226,7 +234,7 @@ export function ScribeFirst() {
           />
         )}
 
-        {(agent.events.length > 0 || agent.inbox.length > 0) && (
+        {canReply && (
           <ReplyAsScribe
             state={state}
             coverage={coverage}

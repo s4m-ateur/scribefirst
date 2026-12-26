@@ -13,7 +13,8 @@
     "agent": "tsx --env-file=.env.local scripts/agent-run.mts",
     "record": "tsx scripts/record-run.mts",
     "live-runs": "tsx scripts/live-runs.mts",
-    "counts": "tsx scripts/counts.ts"
+    "counts": "tsx scripts/counts.ts",
+    "bench": "tsx scripts/bench.ts"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
