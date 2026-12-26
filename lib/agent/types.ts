@@ -1,3 +1,4 @@
+import type { Avoid } from "./avoid";
 import type { Availability, Counts, Move, SlotKey, TimetableState } from "../engine";
 
 export type Trigger = "check_timetable" | "scribe_replied" | "scribe_dropped_out" | "proposal_rejected";
@@ -44,7 +45,7 @@ export type AgentEvent =
   | { type: "message_sent"; message: InboxMessage }
   | { type: "reply_received"; message: InboxMessage }
   | { type: "state_patch"; scribeId: string; slotKey: SlotKey; availability: Availability }
-  | { type: "proposal"; moves: Move[]; before: Counts; after: Counts; by: "ai" | "rules" }
+  | { type: "proposal"; moves: Move[]; before: Counts; after: Counts; by: "ai" | "rules"; avoid?: Avoid }
   /** The AI stopped, and the rule-based planner finishes the run. */
   | { type: "takeover"; text: string }
   | { type: "reconnecting" }

@@ -34,16 +34,18 @@ export function Proposal({
   const box = "rounded-md border-2 border-action bg-surface p-4 md:p-6";
 
   if (!plan) {
-    const settled = fix.before.noScribe === 0 && fix.before.waiting === 0;
+    const { noScribe, waiting } = fix.before;
     return (
       <section aria-labelledby="proposal-title" className={box}>
         <h2 id="proposal-title" className="text-2xl font-bold">
-          {settled ? "No change needed" : "No helpful change found"}
+          {noScribe > 0 ? "No helpful change found" : "No exam needs to move"}
         </h2>
         <p className="mt-1">
-          {settled
+          {noScribe + waiting === 0
             ? "Every sitting has a scribe."
-            : `Moving up to ${plural(state.settings.maxMoves, "exam", "exams")} does not improve this timetable.`}
+            : noScribe === 0
+              ? `${plural(waiting, "sitting still waits", "sittings still wait")} for a reply.`
+              : `Moving up to ${plural(state.settings.maxMoves, "exam", "exams")} does not improve this timetable.`}
         </p>
         {fix.affectedCandidateIds.length > 0 && (
           <p className="mt-1">Students with no scribe: {namesOf(state, fix.affectedCandidateIds)}.</p>

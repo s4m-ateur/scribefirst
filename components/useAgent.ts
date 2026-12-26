@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import type { Avoid } from "@/lib/agent/avoid";
 import { finishByRules } from "@/lib/agent/planner";
 import { applyEvent, type Progress } from "@/lib/agent/progress";
 import { createToolbox } from "@/lib/agent/toolbox";
@@ -31,7 +32,7 @@ async function* readEvents(response: Response): AsyncGenerator<AgentEvent> {
 }
 
 export type RunEnd =
-  | { kind: "proposal"; moves: Move[]; by: "ai" | "rules" | "recorded" }
+  | { kind: "proposal"; moves: Move[]; by: "ai" | "rules" | "recorded"; avoid?: Avoid }
   | { kind: "no_plan"; text: string };
 
 /**
@@ -75,7 +76,7 @@ export function useAgent(onEnd: (end: RunEnd, rejected: Move[][]) => void) {
       progress = applyEvent(progress, event);
       if (progress.inbox !== latestInbox.current) setInbox(progress.inbox);
       if (progress.state !== before) setState(progress.state);
-      if (event.type === "proposal") end = { kind: "proposal", moves: event.moves, by: event.by };
+      if (event.type === "proposal") end = { kind: "proposal", moves: event.moves, by: event.by, avoid: event.avoid };
       if (event.type === "needs_human") end = { kind: "no_plan", text: event.text };
       setEvents((all) => [...all, event]);
     };

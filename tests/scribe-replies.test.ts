@@ -61,6 +61,8 @@ describe("dropping out", () => {
       const end = events.reduce(applyEvent, { state: approved, inbox: [sorry], messagesSent: 0 });
       expect(statusOf(end, covered.scribeId!, covered.slotKey)).toBe("busy");
       expect(events.at(-1)!.type).toBe("done");
+      // Nothing is left to do, so the AI is not asked for more steps.
+      if (!fails) expect(events.filter((e) => e.type === "tool_call")).toHaveLength(2);
     }
   });
 });

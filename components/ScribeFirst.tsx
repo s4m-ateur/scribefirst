@@ -4,6 +4,7 @@ import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { applyMoves, createEngine, type Move, type TimetableState } from "@/lib/engine";
 import { formatDate, plural, statusSentence } from "@/lib/format";
+import { allows } from "@/lib/agent/avoid";
 import type { Recording } from "@/lib/agent/recording";
 import recordedRun from "@/lib/agent/recorded-run.json";
 import { DRAFT, getServerState, getState, setState, subscribe } from "@/lib/store";
@@ -44,7 +45,9 @@ function toResult(state: TimetableState, end: RunEnd, rejected: Move[][]): Check
   const engine = createEngine(state);
   const key = (moves: Move[]) => moves.map((m) => `${m.examId}${m.toDate}${m.toSlot}`).sort().join();
   const refused = new Set(rejected.map(key));
-  const found = engine.findSmallestFix(3 + rejected.length);
+  // The other options respect the same limits as the agent's plan.
+  const avoid = end.kind === "proposal" ? end.avoid : undefined;
+  const found = engine.findSmallestFix(3 + rejected.length, avoid && ((move) => allows(avoid, move)));
   const fix = { ...found, plans: found.plans.filter((p) => !refused.has(key(p.moves))).slice(0, 3) };
   const options = Array.from({ length: state.settings.maxMoves + 1 }, (_, k) => engine.bestWithMoves(k));
   if (end.kind !== "proposal") return { fix, options, by: "search" };

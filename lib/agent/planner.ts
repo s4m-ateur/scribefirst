@@ -1,4 +1,5 @@
 import type { Move, Slot } from "../engine";
+import { plural } from "../format";
 import { runStep } from "./step";
 import type { Toolbox } from "./toolbox";
 import type { Emit, ToolName } from "./types";
@@ -15,6 +16,9 @@ const ROUNDS = 2;
 export function finishByRules(toolbox: Toolbox, emit: Emit, why: string): void {
   toolbox.switchToRules();
   emit({ type: "takeover", text: `${why} The rule-based planner took over from here. It is not AI.` });
+  if (toolbox.hasReasons) {
+    emit({ type: "takeover", text: "It cannot read your reason. It only leaves out the plans that you rejected." });
+  }
   let count = 0;
   const step = (tool: ToolName, args: unknown = {}) => runStep(toolbox, emit, `rules-${++count}`, tool, args, true);
 
@@ -55,5 +59,7 @@ export function noPlanText(toolbox: Toolbox): string {
   const { noScribe, waiting } = toolbox.counts();
   return noScribe + waiting === 0
     ? "Every sitting has a scribe. No timetable change is needed."
-    : "No allowed change makes this timetable better.";
+    : noScribe === 0
+      ? `No exam needs to move. ${plural(waiting, "sitting still waits", "sittings still wait")} for a reply.`
+      : "No allowed change makes this timetable better.";
 }

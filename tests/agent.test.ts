@@ -255,6 +255,38 @@ describe("proposing", () => {
     expect(JSON.stringify(plans)).not.toContain(JSON.stringify(best.moves));
   });
 
+  it("applies the coordinator's reason in code, and refuses a plan that goes against it", () => {
+    const { tools, events } = box({ trigger: "proposal_rejected", rejected: [{ moves: best.moves, reason: "The hall is closed on Saturdays." }] });
+    type Found = { moves: { examId: string; toDate: string; toSlot: string; weekday: string }[]; after: { noScribe: number; waiting: number } }[];
+    const propose = ([plan]: Found) =>
+      tools.run(
+        "propose_plan",
+        { moves: plan.moves.map(({ examId, toDate, toSlot }) => ({ examId, toDate, toSlot })), expectedNoScribe: plan.after.noScribe, expectedWaiting: plan.after.waiting },
+        true,
+      );
+    const saturday = tools.run("find_smallest_fix", {}).data.plans as Found;
+    expect(saturday[0].moves.some((m) => m.weekday === "Saturday")).toBe(true);
+    expect(propose(saturday).summary).toContain("your reason must be applied first");
+
+    const search = tools.run("find_smallest_fix", { avoid: { weekdays: ["Saturday"] } });
+    expect(search.summary).toContain("leaving out Saturdays");
+    expect(propose(saturday).summary).toContain("goes against your reason");
+    const plans = search.data.plans as Found;
+    expect(plans.flatMap((p) => p.moves).some((m) => m.weekday === "Saturday")).toBe(false);
+    expect(propose(plans).ok).toBe(true);
+    expect(events.at(-1)).toMatchObject({ type: "proposal", avoid: { weekdays: ["Saturday"] } });
+  });
+
+  it("can keep an exam in place, or leave out a date or a time of day", () => {
+    const moves = (avoid: object) => {
+      const { tools } = box({ trigger: "proposal_rejected", rejected: [{ moves: best.moves, reason: "x" }] });
+      return (tools.run("find_smallest_fix", { avoid }).data.plans as { moves: { examId: string; toDate: string; toSlot: string }[] }[]).flatMap((p) => p.moves);
+    };
+    expect(moves({ examIds: ["his-2"] }).some((m) => m.examId === "his-2")).toBe(false);
+    expect(moves({ dates: ["2027-02-08"] }).some((m) => m.toDate === "2027-02-08")).toBe(false);
+    expect(moves({ slots: ["PM"] }).some((m) => m.toSlot === "PM")).toBe(false);
+  });
+
   it("has no tool that approves or changes the timetable", async () => {
     expect(toolDeclarations().map((t) => t.name)).toEqual([
       "check_shortages", "rank_questions", "message_scribe", "read_replies",

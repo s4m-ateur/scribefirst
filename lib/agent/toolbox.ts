@@ -15,6 +15,7 @@ import {
   type TimetableState,
 } from "../engine";
 import { formatWhen, plural, SLOT_TIMES } from "../format";
+import { allows, describeAvoid, weekdayOf, type Avoid } from "./avoid";
 import { applyEvent } from "./progress";
 import { checkQuote, clearFacts, isOpenDate, mentionsWeekday, soundsUnsure, WEEKDAY_NAMES, weekdayDate, type ReplyFact } from "./replies";
 import { simulateReply } from "./simulated-scribes";
@@ -75,8 +76,19 @@ export const TOOLS = {
     schema: z.object({ why, moves }),
   },
   find_smallest_fix: {
-    description: "Searches for the smallest timetable changes that help most. Returns the plans, best first, and the scribes worth asking.",
-    schema: z.object({ why }),
+    description: "Searches for the smallest timetable changes that help most. Returns the plans, best first, and the scribes worth asking. After a rejection, turn the coordinator's reasons into avoid, so that the search leaves out what does not work for them.",
+    schema: z.object({
+      why,
+      avoid: z
+        .object({
+          weekdays: z.array(z.enum(WEEKDAY_NAMES)).max(6).optional(),
+          dates: z.array(date).max(20).optional(),
+          slots: z.array(slot).max(2).optional(),
+          examIds: z.array(z.string().max(40)).max(12).optional().describe("Exams that must not move"),
+        })
+        .optional()
+        .describe("What the coordinator's reasons rule out for the new dates"),
+    }),
   },
   propose_plan: {
     description:
@@ -124,9 +136,13 @@ export interface Toolbox {
   readonly proposed: boolean;
   /** Clear answers in replies that were read but are not saved yet. */
   unsaved(): (ReplyFact & { replyId: string; name: string })[];
+  /** True when the coordinator gave a reason that only the AI can read. */
+  readonly hasReasons: boolean;
   /** True when some allowed plan would improve the timetable. */
   canHelp(): boolean;
   counts(): Counts;
+  /** True when no plan helps, no reply is open and nobody is worth asking. */
+  finished(): boolean;
 }
 
 /** The tools and their guardrails. Every rule here holds whatever the model asks for. */
@@ -137,8 +153,11 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
   let proposed = false;
   let reminded = false;
   let hurrying = false;
+  let avoid: Avoid | null = null;
+  let askedForLimits = false;
   let planner: "ai" | "rules" = "ai";
   let nextId = 1 + Math.max(0, ...request.inbox.map((m) => Number(m.id.slice(1)) || 0));
+  let usable: { engine: Engine; avoid: Avoid | null; plans: Plan[] } | null = null;
   const inbox: InboxMessage[] = structuredClone(request.inbox);
 
   const scribeOf = (id: string) => state.scribes.find((s) => s.id === id);
@@ -148,13 +167,21 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
     list.map((m) => `${examOf(m.examId)?.subject ?? m.examId} to ${formatWhen(m.toDate, m.toSlot)}`).join(" and ");
   const outcomeText = (c: Counts) => `${c.noScribe} with no scribe, ${c.waiting} waiting`;
   const planData = (plan: Plan) => ({
-    moves: plan.moves.map((m) => ({ ...m, subject: examOf(m.examId)?.subject })),
+    moves: plan.moves.map((m) => ({ ...m, weekday: weekdayOf(m.toDate), subject: examOf(m.examId)?.subject })),
     after: short(plan.after),
     totalDaysMoved: plan.totalDaysMoved,
   });
   /** The best plans that the coordinator has not turned down. More to choose from after a rejection. */
-  const usablePlans = () =>
-    engine.findSmallestFix(request.rejected.length > 0 ? 8 : undefined).plans.filter((p) => !wasRejected(p.moves));
+  function usablePlans(): Plan[] {
+    if (usable?.engine === engine && usable.avoid === avoid) return usable.plans;
+    const limits = avoid;
+    const { plans } = engine.findSmallestFix(
+      request.rejected.length > 0 ? 8 : undefined,
+      limits ? (move) => allows(limits, move) : undefined,
+    );
+    usable = { engine, avoid, plans: plans.filter((p) => !wasRejected(p.moves)) };
+    return usable.plans;
+  }
   const wasRejected = (list: Move[]) => request.rejected.some((r) => samePlan(r.moves, list));
 
   const threadOf = (scribeId: string, key: SlotKey) => inbox.filter((m) => m.scribeId === scribeId && m.slotKey === key);
@@ -426,15 +453,17 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       };
     },
 
-    find_smallest_fix() {
+    find_smallest_fix(args) {
+      if (args.avoid) avoid = args.avoid;
+      const leftOut = describeAvoid(avoid ?? {}, (id) => examOf(id)?.subject ?? id);
       const usable = usablePlans();
       const before = engine.coverage().counts;
       const best = usable[0];
       return {
         ok: true,
         summary: best
-          ? `Searched every change of up to ${plural(state.settings.maxMoves, "exam", "exams")}. Best: ${outcomeText(best.after)}.`
-          : "Searched every change. None helps.",
+          ? `Searched every change of up to ${plural(state.settings.maxMoves, "exam", "exams")}${leftOut && `, leaving out ${leftOut}`}. Best: ${outcomeText(best.after)}.`
+          : `Searched every change${leftOut && `, leaving out ${leftOut}`}. None helps.`,
         data: { before: short(before), plans: usable.map(planData), askThese: askThese(), messagesLeft: budget },
       };
     },
@@ -443,6 +472,17 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       const { violations, plan } = engine.testChange(args.moves);
       if (violations.length > 0) return fail("Plan not sent: it breaks a timetable rule.", violations.map((v) => v.message).join(" "));
       if (wasRejected(args.moves)) return fail("Plan not sent: you already rejected it.", "The coordinator already rejected this plan.");
+      if (request.rejected.length > 0 && !avoid && !askedForLimits && planner === "ai") {
+        askedForLimits = true;
+        return fail(
+          "Plan held back: your reason must be applied first.",
+          `Call find_smallest_fix with avoid, to leave out what these reasons rule out: ${request.rejected.map((r) => `"${r.reason}"`).join(", ")}. If they rule out no date, time or exam, send an empty avoid.`,
+        );
+      }
+      const limits = avoid;
+      if (limits && !args.moves.every((m) => allows(limits, m))) {
+        return fail("Plan not sent: it goes against your reason.", "This plan breaks the avoid limits. Propose a plan from find_smallest_fix.");
+      }
       if (plan.after.noScribe !== args.expectedNoScribe || plan.after.waiting !== args.expectedWaiting) {
         return {
           ok: false,
@@ -489,7 +529,7 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
         };
       }
       proposed = true;
-      emit({ type: "proposal", moves: args.moves, before, after, by: planner });
+      emit({ type: "proposal", moves: args.moves, before, after, by: planner, ...(avoid && { avoid }) });
       return { ok: true, summary: "Sent you a plan to approve.", data: { sent: true } };
     },
   };
@@ -511,8 +551,16 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
     get proposed() {
       return proposed;
     },
+    get hasReasons() {
+      return request.rejected.length > 0 && !avoid;
+    },
     unsaved,
     canHelp: () => usablePlans().length > 0,
+    finished: () =>
+      usablePlans().length === 0 &&
+      !inbox.some((m) => m.from === "scribe" && !m.read) &&
+      unsaved().length === 0 &&
+      worthAsking().picked.length === 0,
     counts: () => engine.coverage().counts,
   };
 }

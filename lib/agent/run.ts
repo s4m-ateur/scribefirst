@@ -27,7 +27,7 @@ const TASKS: Record<Trigger, string> = {
   check_timetable: "The coordinator pressed Check timetable. Check it and work towards the goal. You can call check_shortages and find_smallest_fix together in your first step.",
   scribe_replied: "A scribe has sent a new reply. Read it, save what it clearly says, and plan again. Your earlier answers are still saved.",
   scribe_dropped_out: "A scribe who was free has sent a new message and may be dropping out. Read it, save what it clearly says, and plan again. Try to find another scribe before you move an exam.",
-  proposal_rejected: "The coordinator rejected your plan. Use their reason to choose a better one.",
+  proposal_rejected: "The coordinator rejected your plan. First call find_smallest_fix with avoid, set from their reasons. For example, 'no exams on Fridays' means weekdays Friday. Then propose a plan that respects every reason.",
 };
 
 export function systemPrompt(request: AgentRequest): string {
@@ -206,6 +206,10 @@ export async function runAgent(request: AgentRequest, options: RunOptions): Prom
       results.push({ functionResponse: { id: call.id, name, response: { ...outcome.data, ...progress } } });
     }
     if (toolbox.proposed) return end("ai");
+    if (toolbox.finished()) {
+      emit({ type: "needs_human", text: noPlanText(toolbox) });
+      return end("ai");
+    }
     contents.push({ role: "user", parts: results });
   }
   finishWithRules("The AI stopped without a plan.");

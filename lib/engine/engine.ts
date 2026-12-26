@@ -40,8 +40,8 @@ interface Scored {
 export interface Engine {
   coverage(moves?: Move[]): Coverage;
   testChange(moves: Move[]): { violations: RuleViolation[]; plan: Plan };
-  /** The best plans in order, three unless `count` asks for more. */
-  findSmallestFix(count?: number): FixResult;
+  /** The best plans in order, three unless `count` asks for more. `allow` leaves out some moves. */
+  findSmallestFix(count?: number, allow?: (move: Move) => boolean): FixResult;
   /** The best timetable using at most `k` moves. With no useful move, `moves` is empty. */
   bestWithMoves(k: number): Plan;
   rankQuestions(): Question[];
@@ -203,9 +203,9 @@ export function createEngine(state: TimetableState): Engine {
 
   /** Every allowed single move, and with `limit` 2 every allowed pair, that helps. Best first, at most `keep`. */
   const searchCache = new Map<string, Scored[]>();
-  function search(limit: number, keep = MAX_PLANS): Scored[] {
+  function search(limit: number, keep = MAX_PLANS, allow?: (move: Move) => boolean): Scored[] {
     const cacheKey = `${limit}|${keep}`;
-    const cached = searchCache.get(cacheKey);
+    const cached = allow ? undefined : searchCache.get(cacheKey);
     if (cached) return cached;
 
     const best: Scored[] = [];
@@ -223,7 +223,8 @@ export function createEngine(state: TimetableState): Engine {
       .map((e) =>
         targets
           .filter((t) => t.date !== e.date || t.slot !== e.slot)
-          .map((t): Move => ({ examId: e.id, toDate: t.date, toSlot: t.slot })),
+          .map((t): Move => ({ examId: e.id, toDate: t.date, toSlot: t.slot }))
+          .filter((m) => !allow || allow(m)),
       );
 
     const singles = new Map<string, Scored>();
@@ -259,7 +260,7 @@ export function createEngine(state: TimetableState): Engine {
         }
       }
     }
-    searchCache.set(cacheKey, best);
+    if (!allow) searchCache.set(cacheKey, best);
     return best;
   }
 
@@ -278,10 +279,10 @@ export function createEngine(state: TimetableState): Engine {
     };
   }
 
-  function findSmallestFix(count = MAX_PLANS): FixResult {
+  function findSmallestFix(count = MAX_PLANS, allow?: (move: Move) => boolean): FixResult {
     return {
       before: current.counts,
-      plans: search(state.settings.maxMoves, count).map((s) => toPlan(s.moves)),
+      plans: search(state.settings.maxMoves, count, allow).map((s) => toPlan(s.moves)),
       affectedCandidateIds: [
         ...new Set(current.sittings.filter((s) => s.label === "No scribe").map((s) => s.candidateId)),
       ],
