@@ -27,6 +27,8 @@ In run 5, Gemini misquoted a two-part reply, had its plans refused and used all 
 
 These 8 runs are a small test of one scenario, and the agent was changed after them. In 7 further runs during those changes, Gemini finished 5. The other 2 were stopped by the site's own limit on runs for each visitor, which was then raised from 6 to 15 in 10 minutes. The rules finished those 2 correctly.
 
+After a later change to how the agent asks, 3 more runs on the live site were all finished by Gemini: a check, the recorded run, and a drop-out where it asked 4 scribes until the sitting was covered.
+
 Why earlier runs failed: the free tier allows 15 requests a minute for each model and a run used 8 to 10, backup models sometimes took over 20 seconds, and some connections dropped.
 
 ## Benchmark
