@@ -21,6 +21,7 @@ const schema = z.object({
         from: z.enum(["coordinator", "scribe"]),
         text: z.string().min(1).max(MAX_REPLY + 200),
         read: z.boolean(),
+        typed: z.boolean().optional(),
       }),
     )
     .max(100),

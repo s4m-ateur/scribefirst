@@ -4,6 +4,7 @@ import {
   effectiveAvailability,
   schoolEventKeys,
   slotKey,
+  type Availability,
   type Counts,
   type Engine,
   type Move,
@@ -14,7 +15,8 @@ import {
   type TimetableState,
 } from "../engine";
 import { formatWhen, plural, SLOT_TIMES } from "../format";
-import { checkQuote, clearFacts, isOpenDate, mentionsWeekday, WEEKDAY_NAMES, weekdayDate, type ReplyFact } from "./replies";
+import { applyEvent } from "./progress";
+import { checkQuote, clearFacts, isOpenDate, mentionsWeekday, soundsUnsure, WEEKDAY_NAMES, weekdayDate, type ReplyFact } from "./replies";
 import { simulateReply } from "./simulated-scribes";
 import type { AgentRequest, Emit, InboxMessage, ToolName } from "./types";
 
@@ -162,6 +164,13 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
     return message;
   }
 
+  function save(scribeId: string, key: SlotKey, availability: Availability) {
+    const patch = { type: "state_patch", scribeId, slotKey: key, availability } as const;
+    state = applyEvent({ state, inbox: [], messagesSent: 0 }, patch).state;
+    engine = createEngine(state);
+    emit(patch);
+  }
+
   function addReply(scribeId: string, key: SlotKey, text: string) {
     receive({ id: `m${nextId++}`, scribeId, slotKey: key, from: "scribe", text, read: false });
   }
@@ -170,7 +179,7 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
   for (const [scribeId, key] of [...new Set(inbox.map((m) => `${m.scribeId}#${m.slotKey}`))].map((k) => k.split("#") as [string, SlotKey])) {
     const thread = threadOf(scribeId, key);
     const scribe = scribeOf(scribeId);
-    if (!scribe || thread.at(-1)?.from !== "coordinator") continue;
+    if (!scribe || thread.at(-1)?.from !== "coordinator" || thread.some((m) => m.typed)) continue;
     const [d, s] = key.split("|") as [string, Slot];
     addReply(scribeId, key, simulateReply(state, scribe, d, s, thread.filter((m) => m.from === "coordinator").length > 1));
   }
@@ -182,6 +191,7 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       const scribe = scribeOf(m.scribeId);
       if (m.from !== "scribe" || !m.read || !scribe) continue;
       const [askedDate, askedSlot] = m.slotKey.split("|") as [string, Slot];
+      if (soundsUnsure(m.text)) said.delete(`${m.scribeId}|${m.slotKey}`);
       for (const fact of clearFacts(m.text)) {
         const day = fact.day === "asked_day" ? askedDate : weekdayDate(fact.day, askedDate);
         if (!isOpenDate(day, state.settings)) continue;
@@ -212,7 +222,9 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       need.set(s.slotKey, (need.get(s.slotKey) ?? 0) + 1);
     }
     for (const m of inbox) {
-      if (m.from === "scribe" && !m.read && need.has(m.slotKey)) need.set(m.slotKey, need.get(m.slotKey)! - 1);
+      // Open: a reply not read yet, or a question that the visitor has not answered.
+      const open = m.from === "scribe" ? !m.read : m === threadOf(m.scribeId, m.slotKey).at(-1);
+      if (open && need.has(m.slotKey)) need.set(m.slotKey, need.get(m.slotKey)! - 1);
     }
     const events = schoolEventKeys(state);
     const answered = new Set(unsaved().map((f) => `${f.scribe.id}|${f.key}`));
@@ -222,7 +234,7 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       const useful = questions.filter((q) => q.slotKey === key && !answered.has(`${q.scribeId}|${key}`));
       const unclear = useful.filter((q) => {
         const thread = threadOf(q.scribeId, key);
-        return thread.at(-1)?.from === "scribe" && thread.at(-1)!.read && thread.filter((m) => m.from === "coordinator").length === 1;
+        return thread.at(-1)?.from === "scribe" && thread.at(-1)!.read && thread.filter((m) => m.from === "coordinator").length < 2;
       });
       const fresh = useful.filter((q) => threadOf(q.scribeId, key).length === 0);
       // Prefer somebody who is not being asked about another session as well.
@@ -316,11 +328,12 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
         read: true,
       });
       emit({ type: "message_sent", message });
-      addReply(scribe.id, key, simulateReply(state, scribe, args.date, args.slot, sent > 0));
+      const visitorAnswers = thread.some((m) => m.typed);
+      if (!visitorAnswers) addReply(scribe.id, key, simulateReply(state, scribe, args.date, args.slot, sent > 0));
       return {
         ok: true,
         summary: `${sent > 0 ? "Asked again:" : "Asked"} ${scribe.name} about ${formatWhen(args.date, args.slot)}.`,
-        data: { sent: true, messagesLeft: budget },
+        data: { sent: true, messagesLeft: budget, ...(visitorAnswers && { note: "This scribe will answer later. Do not wait for it." }) },
       };
     },
 
@@ -330,6 +343,11 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       for (const message of fresh) {
         message.read = true;
         emit({ type: "reply_received", message: { ...message } });
+        // A scribe who was free and is now unsure no longer counts as confirmed.
+        const known = scribeOf(message.scribeId)?.availability[message.slotKey];
+        if (known?.status === "free" && soundsUnsure(message.text)) {
+          save(message.scribeId, message.slotKey, { status: "unknown", source: "reply", quote: message.text });
+        }
       }
       return {
         ok: true,
@@ -370,20 +388,14 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       if (!isOpenDate(day, state.settings)) return fail("Not saved: there are no exams on that date.");
 
       const key = slotKey(day, askedSlot);
-      if (args.status === "free" && effectiveAvailability(scribe, key, schoolEventKeys(state)).status === "busy") {
+      const known = effectiveAvailability(scribe, key, schoolEventKeys(state));
+      if (args.status === "free" && known.status === "busy" && known.source === "calendar") {
         return fail(`Not saved: ${scribe.name}'s calendar already shows them busy on ${formatWhen(day, askedSlot)}.`);
       }
       const latest = saidBy(inbox).get(`${scribe.id}|${key}`);
       if (latest && latest.status !== args.status) return fail(`Not saved: ${scribe.name} has said something else about that time.`);
       const availability = { status: args.status, source: "reply" as const, quote: args.quote };
-      state = {
-        ...state,
-        scribes: state.scribes.map((s) =>
-          s.id === scribe.id ? { ...s, availability: { ...s.availability, [key]: availability } } : s,
-        ),
-      };
-      engine = createEngine(state);
-      emit({ type: "state_patch", scribeId: scribe.id, slotKey: key, availability });
+      save(scribe.id, key, availability);
       const rest = toSave();
       return {
         ok: true,
@@ -486,9 +498,12 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
     run(name, args, hurry = false) {
       hurrying = hurry;
       const parsed = TOOLS[name].schema.safeParse(args ?? {});
-      return parsed.success
+      const outcome = parsed.success
         ? (handlers[name] as (a: unknown) => Outcome)(parsed.data)
         : fail("The agent used this tool wrongly.", z.prettifyError(parsed.error).slice(0, 400));
+      // A refusal says which clear answers are still open, so that one more step is enough.
+      const open = name === "record_availability" && !outcome.ok ? toSave() : [];
+      return open.length > 0 ? { ...outcome, data: { ...outcome.data, alsoSave: open } } : outcome;
     },
     switchToRules() {
       planner = "rules";

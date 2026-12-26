@@ -22,6 +22,8 @@ export interface InboxMessage {
   text: string;
   /** Replies only: true once the agent has read it. */
   read: boolean;
+  /** Written by the visitor. The simulated scribe then stays silent in this conversation. */
+  typed?: boolean;
 }
 
 export interface AgentRequest {

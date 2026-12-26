@@ -86,6 +86,12 @@ export interface ReplyFact {
   quote: string;
 }
 
+/** True when a reply casts doubt on the day that was asked, such as "maybe" or "let me check". */
+export const soundsUnsure = (reply: string): boolean =>
+  (reply.match(/[^,.;!?।]+[,.;!?।]*/gu) ?? []).some(
+    (clause) => HEDGES.test(tidy(clause)) && !WEEKDAY_NAMES.some((d) => mentionsWeekday(clause, d)),
+  );
+
 /**
  * The clear yes and no answers in a reply, by plain rules. Anything mixed or
  * doubtful gives no fact, so it stays unknown.

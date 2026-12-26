@@ -49,17 +49,22 @@ function toSteps(events: AgentEvent[]): Step[] {
 export function AgentActivity({
   events,
   running,
+  recorded,
   nameOf,
 }: {
   events: AgentEvent[];
   running: boolean;
+  /** Where the steps come from when they are not live. */
+  recorded: string | null;
   nameOf: (scribeId: string) => string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
   const steps = toSteps(events);
 
-  useEffect(() => panel.current?.scrollIntoView({ block: "nearest" }), []);
+  useEffect(() => {
+    if (running) panel.current?.scrollIntoView({ block: "nearest" });
+  }, [running]);
   useEffect(() => {
     if (box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [steps.length, running]);
@@ -67,9 +72,12 @@ export function AgentActivity({
   return (
     <section ref={panel} aria-labelledby="activity-title" className="rounded-md border border-line bg-surface">
       <h2 id="activity-title" className="px-4 pt-3 text-xl font-bold">
-        What the AI agent is doing
+        {recorded ? "Recorded run, not live" : "What the AI agent is doing"}
       </h2>
-      <p className="px-4">Simulated messages. No real person is contacted.</p>
+      <p className="px-4">{recorded ?? "Simulated messages. No real person is contacted."}</p>
+      {events.some((e) => e.type === "takeover") && (
+        <p className="mt-2 bg-waiting-tint px-4 py-1 font-bold">The AI stopped. The rule-based planner took over.</p>
+      )}
       <div
         ref={box}
         tabIndex={0}

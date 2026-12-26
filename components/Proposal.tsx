@@ -8,7 +8,7 @@ export interface CheckResult {
   /** The best timetable with 0, up to 1 and up to 2 moves. */
   options: Plan[];
   /** Who proposed the first plan. The other options come from the plain search. */
-  by: "ai" | "rules" | "search";
+  by: "ai" | "rules" | "recorded" | "search";
 }
 
 const namesOf = (state: TimetableState, ids: string[]) =>
@@ -60,7 +60,7 @@ export function Proposal({
       <div className="grid gap-x-12 gap-y-5 lg:grid-cols-2">
         <div>
           <h2 id="proposal-title" className="text-2xl font-bold">
-            {by === "ai" ? "The agent suggests" : "Smallest fix"}: move {plural(plan.moves.length, "exam", "exams")}
+            {by === "ai" || by === "recorded" ? "The agent suggests" : "Smallest fix"}: move {plural(plan.moves.length, "exam", "exams")}
           </h2>
           <ul className="mt-3 space-y-3">
             {plan.moves.map((move) => {
@@ -105,7 +105,9 @@ export function Proposal({
         <p>
           {by === "ai"
             ? "Planned by the AI agent. Counts checked by plain code."
-            : by === "rules"
+            : by === "recorded"
+              ? "From a recorded Gemini run. Counts checked by plain code."
+              : by === "rules"
               ? "The AI stopped, so the rule-based planner made this plan."
               : "Worked out by plain code, not AI."}
         </p>

@@ -179,6 +179,7 @@ test("the agent asks, saves replies and proposes, and a rejection makes it plan 
 test("says when the AI is unavailable, and the rule-based planner finishes", async ({ page }) => {
   await page.getByRole("button", { name: "Check timetable" }).click();
   await expect(page.getByText(/The AI is unavailable right now. The rule-based planner took over/)).toBeAttached();
+  await expect(page.getByText("The AI stopped. The rule-based planner took over.", { exact: true })).toBeInViewport();
   await expect(page.getByText("The AI stopped, so the rule-based planner made this plan.")).toBeVisible();
   await expect(page.getByText(/^Saved: /).first()).toBeAttached();
 });
@@ -208,6 +209,51 @@ for (const [name, recovers] of [["continues with the AI", true], ["finishes with
     await expect(page.getByText(/^Saved: /).first()).toBeAttached();
   });
 }
+
+test("a visitor replies as a scribe, and the agent reads it and plans again", async ({ page }) => {
+  await page.getByRole("button", { name: "Check timetable" }).click();
+  const panel = page.getByRole("region", { name: "Reply as a scribe" });
+  const asked = after.inbox.find((m) => m.from === "coordinator")!;
+  await panel.getByRole("combobox").selectOption(`${asked.scribeId}#${asked.slotKey}`);
+  await expect(panel).toContainText(asked.text);
+  await panel.getByRole("button", { name: "I'm busy that day, maybe Wednesday?" }).click();
+  await panel.getByRole("button", { name: "Send reply" }).click();
+  const steps = page.getByRole("group", { name: "Agent steps" });
+  await expect(steps).toContainText("I'm busy that day, maybe Wednesday?");
+  await expect(steps).toBeInViewport({ ratio: 0.95 });
+  await expect(page.locator("#proposal-title")).toBeVisible();
+  await expectNoSeriousProblems(page);
+  await page.screenshot({ path: ".cache/shots/reply.png", fullPage: true });
+});
+
+test("a scribe who drops out changes the timetable's status, and the agent plans again", async ({ page }) => {
+  await page.getByRole("button", { name: "Check timetable" }).click();
+  await page.getByRole("button", { name: "Approve this change" }).click();
+  await expect(statusLine(page)).toHaveText(fixed);
+  const panel = page.getByRole("region", { name: "Reply as a scribe" });
+  const choice = panel.getByRole("combobox");
+  const covering = choice.locator('optgroup[label="Already covering an exam"] option').first();
+  const name = (await covering.textContent())!.split(",")[0];
+  await choice.selectOption(await covering.getAttribute("value"));
+  await expect(panel).toContainText(`${name} is writing for`);
+  await panel.getByRole("button", { name: "Sorry, I can't come." }).click();
+  await panel.getByRole("button", { name: "Send reply" }).click();
+  await expect(page.getByText(new RegExp(`^Saved: ${name} is busy`))).toBeAttached();
+  await expect(page.locator("#proposal-title")).toBeVisible();
+});
+
+test("plays a recorded run and says that it is not live", async ({ page }) => {
+  test.setTimeout(45_000);
+  let calls = 0;
+  page.on("request", (r) => void (calls += r.url().includes("/api/agent") ? 1 : 0));
+  await page.getByRole("button", { name: /Play a recorded run/ }).click();
+  await expect(page.getByRole("heading", { name: "Recorded run, not live" })).toBeInViewport();
+  await expect(page.getByText("From a recorded Gemini run. Counts checked by plain code.")).toBeVisible({ timeout: 30_000 });
+  await expectNoSeriousProblems(page);
+  expect(calls).toBe(0);
+  await page.getByRole("button", { name: "Approve this change" }).click();
+  await expect(statusLine(page)).not.toHaveText(start);
+});
 
 test("shows a different option before approval", async ({ page }) => {
   await page.getByRole("button", { name: "Check timetable" }).click();

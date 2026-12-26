@@ -98,6 +98,13 @@ describe("saving availability", () => {
     expect(askThese.some((q) => q.scribeId === ASKED && q.date === "2027-02-11")).toBe(false);
   });
 
+  it("answers a wrong save with the right one", () => {
+    const { tools } = box({ inbox: [reply("Us din mera school exam hai, Friday chalega.")] });
+    const wrong = tools.run("record_availability", { replyId: "m1", day: "asked_day", status: "free", quote: "Friday chalega" });
+    expect(wrong.ok).toBe(false);
+    expect(wrong.data.alsoSave).toHaveLength(2);
+  });
+
   it("splits a reply with a clear part and an unclear part", () => {
     const text = "I'm busy that day, maybe Wednesday?";
     expect(checkQuote(text, "I'm busy that day", "busy")).toBeNull();

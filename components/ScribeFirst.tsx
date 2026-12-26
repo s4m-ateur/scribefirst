@@ -3,16 +3,22 @@
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { applyMoves, createEngine, type Move, type TimetableState } from "@/lib/engine";
-import { plural, statusSentence } from "@/lib/format";
+import { formatDate, plural, statusSentence } from "@/lib/format";
+import type { Recording } from "@/lib/agent/recording";
+import recordedRun from "@/lib/agent/recorded-run.json";
 import { DRAFT, getServerState, getState, setState, subscribe } from "@/lib/store";
 import { AgentActivity } from "./AgentActivity";
 import { Calendar, ExamList } from "./Calendar";
 import { countOf, type ExamView } from "./ExamButton";
 import { ExamDetails } from "./ExamDetails";
+import { ReplyAsScribe } from "./ReplyAsScribe";
 import { Proposal, type CheckResult } from "./Proposal";
 import { Rules } from "./Rules";
 import { Button } from "./ui";
 import { useAgent, type RunEnd } from "./useAgent";
+
+const recording = recordedRun as unknown as Recording;
+const RECORDED_LABEL = `Gemini did these steps on ${formatDate(recording.recordedAt.slice(0, 10))}. Simulated messages.`;
 
 /** Shows exam cards travelling to their new place, unless the user prefers less motion. */
 function withMotion(update: () => void) {
@@ -86,7 +92,7 @@ export function ScribeFirst() {
     const next = toResult(latest, end, rejected);
     setCheck({ state: latest, result: next });
     const best = next.fix.plans[0];
-    const intro = end.kind === "no_plan" ? end.text : end.by === "ai" ? "The agent has a plan." : "The AI stopped. The rule-based planner has a plan.";
+    const intro = end.kind === "no_plan" ? end.text : end.by !== "rules" ? "The agent has a plan." : "The AI stopped. The rule-based planner has a plan.";
     setAnnouncement(
       best
         ? `${intro} Moving ${plural(best.moves.length, "exam", "exams")} changes sittings with no scribe from ${best.before.noScribe} to ${best.after.noScribe}.`
@@ -104,6 +110,18 @@ export function ScribeFirst() {
     setCheck(null);
     setAnnouncement("Sent your reason. The agent is planning again.");
     agent.reject(moves, reason);
+  }
+
+  function reply(...args: Parameters<typeof agent.reply>) {
+    setCheck(null);
+    setAnnouncement("Reply sent. The agent is planning again.");
+    agent.reply(...args);
+  }
+
+  function playRecording() {
+    reset();
+    setAnnouncement("Playing a recorded run. It is not live.");
+    void agent.play(recording);
   }
 
   function approve(moves: Move[]) {
@@ -185,6 +203,7 @@ export function ScribeFirst() {
             <AgentActivity
               events={agent.events}
               running={agent.running}
+              recorded={agent.recorded ? RECORDED_LABEL : null}
               nameOf={(id) => state.scribes.find((x) => x.id === id)?.name ?? id}
             />
           )}
@@ -204,7 +223,17 @@ export function ScribeFirst() {
           />
         )}
 
-        <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
+        {(agent.events.length > 0 || agent.inbox.length > 0) && (
+          <ReplyAsScribe
+            state={state}
+            coverage={coverage}
+            inbox={agent.inbox}
+            disabled={agent.running}
+            onReply={reply}
+          />
+        )}
+
+        <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_18rem]">
           <section aria-labelledby="timetable-title">
             <div className="mb-2 flex items-center justify-between gap-2">
               <h2 id="timetable-title" className="text-xl font-bold">
@@ -233,6 +262,13 @@ export function ScribeFirst() {
 
         <footer className="border-t border-line pt-4">
           <p>Demo data. All people, schools and colleges are fictional.</p>
+          <button
+            type="button"
+            onClick={playRecording}
+            className="min-h-11 text-action underline underline-offset-4"
+          >
+            Play a recorded run (resets the demo)
+          </button>
           <Rules
             state={state}
             onPackChange={(rulePackId) => {

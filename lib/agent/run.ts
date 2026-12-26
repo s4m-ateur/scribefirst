@@ -25,8 +25,8 @@ export type CallModel = (
 
 const TASKS: Record<Trigger, string> = {
   check_timetable: "The coordinator pressed Check timetable. Check it and work towards the goal. You can call check_shortages and find_smallest_fix together in your first step.",
-  scribe_replied: "A scribe has sent a new reply. Read it, save what it clearly says, and plan again.",
-  scribe_dropped_out: "A scribe who was free has dropped out. Check what changed and plan again.",
+  scribe_replied: "A scribe has sent a new reply. Read it, save what it clearly says, and plan again. Your earlier answers are still saved.",
+  scribe_dropped_out: "A scribe who was free has sent a new message and may be dropping out. Read it, save what it clearly says, and plan again. Try to find another scribe before you move an exam.",
   proposal_rejected: "The coordinator rejected your plan. Use their reason to choose a better one.",
 };
 
