@@ -101,15 +101,16 @@ describe("messages", () => {
     tools.run("message_scribe", { scribeId, date, slot, text: "Can you help?" });
 
   it("stops at the budget and does not flood one session", () => {
-    const { tools, events } = box({ state: { ...state, settings: { ...state.settings, messageBudget: 2 } } });
+    const { tools, events } = box({ state: { ...state, settings: { ...state.settings, messageBudget: 3 } } });
     const questions = engine.rankQuestions();
     const sessions = [...new Map(questions.map((q) => [q.slotKey, q])).values()];
     const sameSession = questions.filter((q) => q.slotKey === KEY);
     expect(ask(tools, sameSession[0].scribeId, "2027-02-11", "PM").ok).toBe(true);
-    // One sitting waits there, so a second question at the same time is refused and costs nothing.
-    expect(ask(tools, sameSession[1].scribeId, "2027-02-11", "PM").ok).toBe(false);
+    // One sitting waits there, so one spare question is allowed. A third is refused and costs nothing.
+    expect(ask(tools, sameSession[1].scribeId, "2027-02-11", "PM").ok).toBe(true);
+    expect(ask(tools, sameSession[2].scribeId, "2027-02-11", "PM").summary).toContain("already asked");
     for (const q of sessions) ask(tools, q.scribeId, ...(q.slotKey.split("|") as [string, string]));
-    expect(events.filter((e) => e.type === "message_sent")).toHaveLength(2);
+    expect(events.filter((e) => e.type === "message_sent")).toHaveLength(3);
   });
 
   it("adds the date itself and drops numbers the model wrote", () => {
@@ -138,8 +139,30 @@ describe("proposing", () => {
     expect(wrong.tools.run("propose_plan", { moves: best.moves, ...expected, expectedWaiting: 0 }).ok).toBe(false);
     expect(wrong.events).toEqual([]);
     const right = box();
+    right.tools.run("propose_plan", { moves: best.moves, ...expected });
     expect(right.tools.run("propose_plan", { moves: best.moves, ...expected }).ok).toBe(true);
     expect(right.events).toEqual([{ type: "proposal", moves: best.moves, before: best.before, after: best.after }]);
+  });
+
+  it("reminds the agent once to ask about sittings that would still wait", () => {
+    const { tools, events } = box();
+    const plan = { moves: best.moves, ...expected };
+    const held = tools.run("propose_plan", plan);
+    expect(held.ok).toBe(false);
+    expect(held.data.stillWaiting).toHaveLength(best.after.waiting);
+    expect(events).toEqual([]);
+    expect(tools.run("propose_plan", plan).ok).toBe(true);
+  });
+
+  it("never proposes while a reply is unread", () => {
+    const { tools, events } = box();
+    tools.run("message_scribe", { scribeId: best.waiting[0].scribeId, date: best.waiting[0].slotKey.slice(0, 10), slot: "PM", text: "Can you come?" });
+    const plan = { moves: best.moves, ...expected };
+    expect(tools.run("propose_plan", plan).summary).toContain("unread replies");
+    expect(tools.run("propose_plan", plan).ok).toBe(false);
+    expect(events.some((e) => e.type === "proposal")).toBe(false);
+    tools.run("read_replies", {});
+    expect(tools.run("propose_plan", plan).summary).not.toContain("unread replies");
   });
 
   it("refuses a plan that breaks a rule or was already rejected", () => {
@@ -196,6 +219,22 @@ describe("the agent loop", () => {
     const { types, used } = await play(Array.from({ length: 20 }, () => () => [call("check_shortages")]));
     expect(used).toHaveLength(10);
     expect(types.slice(-2)).toEqual(["needs_human", "done"]);
+  });
+
+  it("tells the model when to finish, and does not hold back a late plan", async () => {
+    const plan = () => [
+      call("propose_plan", { moves: best.moves, expectedNoScribe: best.after.noScribe, expectedWaiting: best.after.waiting }),
+    ];
+    const hints: unknown[] = [];
+    const check: ScriptStep = (seen) => {
+      hints.push(seen.check_shortages?.finishNow);
+      return [call("check_shortages")];
+    };
+    const { types, used } = await play([...Array.from({ length: 9 }, () => check), plan]);
+    expect(hints[6]).toBeUndefined();
+    expect(hints[7]).toContain("propose_plan");
+    expect(used).toHaveLength(10);
+    expect(types.slice(-3)).toEqual(["proposal", "tool_result", "done"]);
   });
 
   it("survives unknown tools and wrong arguments", async () => {

@@ -66,4 +66,15 @@ export const goodRun: ScriptStep[] = [
       }),
     ];
   },
+  // The first proposal may be held back once, so send it again.
+  (seen) => {
+    const plan = (seen.find_smallest_fix!.plans as { moves: { examId: string; toDate: string; toSlot: string }[]; after: { noScribe: number; waiting: number } }[])[0];
+    return [
+      call("propose_plan", {
+        moves: plan.moves.map(({ examId, toDate, toSlot }) => ({ examId, toDate, toSlot })),
+        expectedNoScribe: plan.after.noScribe,
+        expectedWaiting: plan.after.waiting,
+      }),
+    ];
+  },
 ];

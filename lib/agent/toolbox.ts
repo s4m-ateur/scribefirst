@@ -113,7 +113,8 @@ const samePlan = (a: Move[], b: Move[]) => {
 };
 
 export interface Toolbox {
-  run(name: ToolName, args: unknown): Outcome;
+  /** `hurry` is true when few steps or little time is left, so the agent is not sent back to ask more. */
+  run(name: ToolName, args: unknown, hurry?: boolean): Outcome;
   readonly proposed: boolean;
   /** What has happened so far, for a model that takes over. */
   readonly log: { tool: ToolName; data: unknown }[];
@@ -126,6 +127,8 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
   let engine: Engine = createEngine(state);
   let budget = state.settings.messageBudget;
   let proposed = false;
+  let reminded = false;
+  let hurrying = false;
   let nextId = 1 + Math.max(0, ...request.inbox.map((m) => Number(m.id.slice(1)) || 0));
   const inbox: InboxMessage[] = structuredClone(request.inbox);
   const log: Toolbox["log"] = [];
@@ -215,10 +218,10 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       if (known !== "unknown") return fail(`Message not sent: ${scribe.name} is already known to be ${known} then.`);
       if (thread.some((m) => m.from === "scribe" && !m.read)) return fail(`Message not sent: ${scribe.name} has an unread reply.`);
       if (sent >= 2) return fail(`Message not sent: ${scribe.name} already had a follow-up.`);
-      // One yes settles one sitting, so more open questions than sittings would waste the budget.
+      // One yes settles one sitting. One spare question is allowed, because some scribes say no.
       const needed = new Set(engine.rankQuestions().filter((q) => q.slotKey === key).flatMap((q) => q.sittingIds)).size;
       const open = inbox.filter((m) => m.slotKey === key && m.from === "scribe" && !m.read).length;
-      if (open >= needed) {
+      if (needed === 0 || open > needed) {
         return fail(
           `Message to ${scribe.name} not needed: ${needed === 0 ? "nobody is waiting on that session" : "enough scribes are already asked"}.`,
           "Enough scribes are already asked about this session. Read their replies first, or ask about another session.",
@@ -354,6 +357,27 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       const { before, after } = plan;
       const better = after.noScribe < before.noScribe || (after.noScribe === before.noScribe && after.waiting < before.waiting);
       if (!better) return fail("Plan not sent: it does not help.");
+      if (inbox.some((m) => m.from === "scribe" && !m.read)) {
+        return fail("Plan held back: there are unread replies.", "Read the new replies and save what they say before you propose.");
+      }
+      // Reminds once. After that the agent may decide that asking more is not worth it.
+      const unasked = plan.waiting.filter((s) => !inbox.some((m) => m.slotKey === s.slotKey && m.scribeId === s.scribeId));
+      if (!reminded && !hurrying && budget > 0 && unasked.length > 0) {
+        reminded = true;
+        return {
+          ok: false,
+          summary: `Plan held back: ${plural(unasked.length, "sitting", "sittings")} would still wait, and there are messages left.`,
+          data: {
+            rejected: true,
+            reason: "Some sittings would still wait after this plan. Ask about them now, or propose the plan again if asking is not useful.",
+            messagesLeft: budget,
+            stillWaiting: unasked.map((s) => {
+              const [d, sl] = s.slotKey.split("|");
+              return { date: d, slot: sl, scribeToAsk: s.scribeId, name: scribeOf(s.scribeId!)?.name };
+            }),
+          },
+        };
+      }
       proposed = true;
       emit({ type: "proposal", moves: args.moves, before, after });
       return { ok: true, summary: "Sent you a plan to approve.", data: { sent: true } };
@@ -361,7 +385,8 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
   };
 
   return {
-    run(name, args) {
+    run(name, args, hurry = false) {
+      hurrying = hurry;
       const parsed = TOOLS[name].schema.safeParse(args ?? {});
       const outcome = parsed.success
         ? (handlers[name] as (a: unknown) => Outcome)(parsed.data)

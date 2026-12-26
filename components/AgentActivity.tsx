@@ -23,7 +23,7 @@ function toSteps(events: AgentEvent[]): Step[] {
   let messages: InboxMessage[] = [];
   events.forEach((event, i) => {
     if (event.type === "start") {
-      const text = steps.length === 0 ? `Started ${modelName(event.model)}.` : `That model is busy. Switched to ${modelName(event.model)}.`;
+      const text = steps.length === 0 ? `Started ${modelName(event.model)}.` : `That model is busy or slow. Switched to ${modelName(event.model)}.`;
       steps.push({ id: `e${i}`, text, messages: [] });
     } else if (event.type === "thinking_summary") why = event.text;
     else if (event.type === "message_sent" || event.type === "reply_received") messages.push(event.message);
