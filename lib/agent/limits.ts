@@ -1,9 +1,9 @@
 /**
  * A simple limit on runs for each address, so that the public link cannot use up
- * the Gemini quota. It lives in memory, so each server instance counts alone.
+ * the Gemini quota. One visit can need several, because each reply or rejection is a run. It lives in memory, so each server instance counts alone.
  */
 const WINDOW_MS = 10 * 60_000;
-export const RUNS_PER_WINDOW = 6;
+export const RUNS_PER_WINDOW = 15;
 
 const runs = new Map<string, number[]>();
 
