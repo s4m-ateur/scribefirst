@@ -3,15 +3,18 @@ import type { CallModel } from "./run";
 
 /** Server only: reads the API key. Never import this from a component. */
 
-/** Tried in order. Each model has its own free quota, so a busy one does not stop the demo. */
+/**
+ * Tried in order. Each model has its own free quota of 15 requests a minute.
+ * The larger Flash models are left out: when tested they took over 16 seconds or never answered.
+ */
 export function modelList(): string[] {
-  const fallbacks = (process.env.GEMINI_FALLBACK_MODELS ?? "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",");
-  return [...new Set([process.env.GEMINI_MODEL || "gemini-3.8-flash", ...fallbacks].map((m) => m.trim()).filter(Boolean))];
+  const names = process.env.GEMINI_MODELS || "gemini-3.5-flash-lite,gemini-3.1-flash-lite";
+  return [...new Set(names.split(",").map((m) => m.trim()).filter(Boolean))];
 }
 
 export function createCallModel(apiKey: string): CallModel {
   const ai = new GoogleGenAI({ apiKey });
-  return (model, { contents, systemInstruction, tools, timeoutMs }) =>
+  return (model, { contents, systemInstruction, tools, signal }) =>
     ai.models.generateContent({
       model,
       contents,
@@ -19,8 +22,8 @@ export function createCallModel(apiKey: string): CallModel {
         systemInstruction,
         tools: [{ functionDeclarations: tools }],
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        abortSignal: AbortSignal.timeout(timeoutMs),
-        // The agent loop does its own single retry.
+        abortSignal: signal,
+        // The agent loop does its own retries.
         httpOptions: { retryOptions: { attempts: 1 } },
       },
     });

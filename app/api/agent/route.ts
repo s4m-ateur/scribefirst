@@ -6,6 +6,8 @@ import type { AgentEvent } from "@/lib/agent/types";
 
 export const maxDuration = 60;
 
+const HEARTBEAT_MS = 3000;
+
 const line = (event: AgentEvent) => `${JSON.stringify(event)}\n`;
 const HEADERS = { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" };
 
@@ -31,25 +33,38 @@ export async function POST(request: Request) {
   }
 
   const encoder = new TextEncoder();
+  const visitor = new AbortController();
+  request.signal.addEventListener("abort", () => visitor.abort());
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      let open = true;
-      const emit = (event: AgentEvent) => {
-        if (!open) return;
+      const send = (text: string) => {
+        if (visitor.signal.aborted) return;
         try {
-          controller.enqueue(encoder.encode(line(event)));
+          controller.enqueue(encoder.encode(text));
         } catch {
-          open = false; // The visitor left.
+          visitor.abort();
         }
       };
+      // An empty line now and then keeps the connection open and shows the browser that it still works.
+      const heartbeat = setInterval(() => send("\n"), HEARTBEAT_MS);
       try {
-        await runAgent(parsed, { models: modelList(), callModel: createCallModel(apiKey), emit });
+        await runAgent(parsed, {
+          models: modelList(),
+          callModel: createCallModel(apiKey),
+          emit: (event) => send(line(event)),
+          log: (entry) => console[entry.event === "run_ended" ? "info" : "warn"](JSON.stringify(entry)),
+          signal: visitor.signal,
+        });
       } catch (error) {
-        console.error("Agent run failed:", error instanceof Error ? error.name : "unknown error");
-        emit({ type: "error", code: "ai_unavailable", text: "The AI is unavailable right now." });
-        emit({ type: "done" });
+        console.error(JSON.stringify({ event: "run_crashed", error: error instanceof Error ? error.name : "unknown" }));
+        send(line({ type: "error", code: "ai_unavailable", text: "The AI stopped because of an unexpected problem." }));
+        send(line({ type: "done" }));
       }
-      if (open) controller.close();
+      clearInterval(heartbeat);
+      if (!visitor.signal.aborted) controller.close();
+    },
+    cancel() {
+      visitor.abort();
     },
   });
   return new Response(stream, { headers: HEADERS });

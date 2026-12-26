@@ -40,7 +40,8 @@ interface Scored {
 export interface Engine {
   coverage(moves?: Move[]): Coverage;
   testChange(moves: Move[]): { violations: RuleViolation[]; plan: Plan };
-  findSmallestFix(): FixResult;
+  /** The best plans in order, three unless `count` asks for more. */
+  findSmallestFix(count?: number): FixResult;
   /** The best timetable using at most `k` moves. With no useful move, `moves` is empty. */
   bestWithMoves(k: number): Plan;
   rankQuestions(): Question[];
@@ -200,19 +201,20 @@ export function createEngine(state: TimetableState): Engine {
     s.noScribe < current.counts.noScribe ||
     (s.noScribe === current.counts.noScribe && s.waiting < current.counts.waiting);
 
-  /** Every allowed single move, and with `limit` 2 every allowed pair, that helps. Best first, at most three. */
-  const searchCache = new Map<number, Scored[]>();
-  function search(limit: number): Scored[] {
-    const cached = searchCache.get(limit);
+  /** Every allowed single move, and with `limit` 2 every allowed pair, that helps. Best first, at most `keep`. */
+  const searchCache = new Map<string, Scored[]>();
+  function search(limit: number, keep = MAX_PLANS): Scored[] {
+    const cacheKey = `${limit}|${keep}`;
+    const cached = searchCache.get(cacheKey);
     if (cached) return cached;
 
     const best: Scored[] = [];
     const offer = (candidate: Scored) => {
       if (!helps(candidate)) return;
-      if (best.length === MAX_PLANS && compareScored(candidate, best[MAX_PLANS - 1]) >= 0) return;
+      if (best.length === keep && compareScored(candidate, best[keep - 1]) >= 0) return;
       best.push(candidate);
       best.sort(compareScored);
-      if (best.length > MAX_PLANS) best.pop();
+      if (best.length > keep) best.pop();
     };
 
     const targets = openSlots(state.settings);
@@ -240,7 +242,7 @@ export function createEngine(state: TimetableState): Engine {
             for (const b of options[j]) {
               const scored = score([a, b]);
               if (!helps(scored)) continue;
-              if (best.length === MAX_PLANS && compareScored(scored, best[MAX_PLANS - 1]) >= 0) continue;
+              if (best.length === keep && compareScored(scored, best[keep - 1]) >= 0) continue;
               // Skip a pair when one of its moves does the same work alone.
               const redundant = [a, b].some((m) => {
                 const alone = singles.get(moveId(m));
@@ -257,7 +259,7 @@ export function createEngine(state: TimetableState): Engine {
         }
       }
     }
-    searchCache.set(limit, best);
+    searchCache.set(cacheKey, best);
     return best;
   }
 
@@ -276,10 +278,10 @@ export function createEngine(state: TimetableState): Engine {
     };
   }
 
-  function findSmallestFix(): FixResult {
+  function findSmallestFix(count = MAX_PLANS): FixResult {
     return {
       before: current.counts,
-      plans: search(state.settings.maxMoves).map((s) => toPlan(s.moves)),
+      plans: search(state.settings.maxMoves, count).map((s) => toPlan(s.moves)),
       affectedCandidateIds: [
         ...new Set(current.sittings.filter((s) => s.label === "No scribe").map((s) => s.candidateId)),
       ],

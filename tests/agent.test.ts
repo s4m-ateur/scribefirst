@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { describeFailure } from "../lib/agent/failure";
 import { allowRun, RUNS_PER_WINDOW } from "../lib/agent/limits";
-import { checkQuote, weekdayDate } from "../lib/agent/replies";
+import { checkQuote, clearFacts, weekdayDate } from "../lib/agent/replies";
 import { parseRequest } from "../lib/agent/request";
 import { runAgent, systemPrompt, toolDeclarations } from "../lib/agent/run";
 import { createToolbox, withoutNumbers } from "../lib/agent/toolbox";
@@ -18,6 +19,7 @@ const request = (over: Partial<AgentRequest> = {}): AgentRequest => ({
   state,
   inbox: [],
   rejected: [],
+  messagesSent: 0,
   ...over,
 });
 
@@ -40,11 +42,16 @@ const record = (text: string, args: Record<string, unknown>) => {
 async function play(steps: ScriptStep[], over: Partial<AgentRequest> = {}, models = ["a", "b"]) {
   const events: AgentEvent[] = [];
   const model = fakeModel(steps);
-  const quiet = vi.spyOn(console, "warn").mockImplementation(() => {});
-  await runAgent(request(over), { models, callModel: model.callModel, emit: (e) => events.push(e), retryDelayMs: 0 });
-  const logged = quiet.mock.calls.flat().join(" ");
-  quiet.mockRestore();
-  return { events, types: events.map((e) => e.type), used: model.models, openings: model.openings, logged };
+  const entries: unknown[] = [];
+  await runAgent(request(over), {
+    models,
+    callModel: model.callModel,
+    emit: (e) => events.push(e),
+    log: (e) => entries.push(e),
+    retryDelayMs: 0,
+  });
+  const logged = JSON.stringify(entries);
+  return { events, types: events.map((e) => e.type), used: model.models, contents: model.contents, logged, entries };
 }
 
 describe("saving availability", () => {
@@ -81,6 +88,16 @@ describe("saving availability", () => {
     expect(thursday.patch).toMatchObject({ slotKey: KEY, availability: { status: "busy" } });
   });
 
+  it("points out the other half of a reply, and never asks about it again", () => {
+    const { tools } = box({ inbox: [reply("Us din mera school exam hai, Friday chalega.")] });
+    const saved = tools.run("record_availability", { replyId: "m1", day: "Friday", status: "free", quote: "Friday chalega" });
+    expect(saved.data.alsoSave).toEqual([{ replyId: "m1", day: "asked_day", status: "busy", quote: "Us din mera school exam hai," }]);
+    const asked = tools.run("message_scribe", { scribeId: ASKED, date: "2027-02-11", slot: "PM", text: "Can you come?" });
+    expect(asked.ok).toBe(false);
+    const { askThese } = tools.run("rank_questions", {}).data as { askThese: { scribeId: string; date: string }[] };
+    expect(askThese.some((q) => q.scribeId === ASKED && q.date === "2027-02-11")).toBe(false);
+  });
+
   it("splits a reply with a clear part and an unclear part", () => {
     const text = "I'm busy that day, maybe Wednesday?";
     expect(checkQuote(text, "I'm busy that day", "busy")).toBeNull();
@@ -96,6 +113,40 @@ describe("saving availability", () => {
   });
 });
 
+describe("reading replies by plain rules", () => {
+  it.each([
+    ["Yes, I am free then.", "asked_day free"],
+    ["Sure, I can come.", "asked_day free"],
+    ["No problem, I am free.", "asked_day free"],
+    ["Sorry, I am busy that day.", "asked_day busy"],
+    ["I can't come, I have tuition then.", "asked_day busy"],
+    ["I can't come.", "asked_day busy"],
+    ["I am not free.", "asked_day busy"],
+    ["Main free nahi hoon.", "asked_day busy"],
+    ["Haan, main free hoon.", "asked_day free"],
+    ["Us din nahi ho payega, tuition hai.", "asked_day busy"],
+    ["हाँ, मैं आ सकती हूँ।", "asked_day free"],
+    ["मैं उस दिन नहीं आ पाऊँगी।", "asked_day busy"],
+    ["I'm busy that day, but I am free on Friday.", "asked_day busy, Friday free"],
+    ["Us din mera school exam hai, Friday chalega.", "asked_day busy, Friday free"],
+    ["उस दिन मैं व्यस्त हूँ, शुक्रवार चलेगा।", "asked_day busy, Friday free"],
+    ["I'm busy that day, maybe Wednesday?", "asked_day busy"],
+    ["Maybe after 2?", ""],
+    ["Not sure yet, let me check with my mother.", ""],
+    ["Yes I can come, but let me check with my mother.", ""],
+    ["Shayad aa jaun, pakka nahi pata.", ""],
+    ["Shayad, ghar pe puchna padega.", ""],
+    ["शायद आ जाऊँ, अभी पक्का नहीं है।", ""],
+    ["Yes. No.", ""],
+    ["Hello!", ""],
+  ])("%s", (text, expected) => {
+    const facts = clearFacts(text);
+    expect(facts.map((f) => `${f.day} ${f.status}`).join(", ")).toBe(expected);
+    // Every fact must also pass the check that the AI's own quotes go through.
+    for (const f of facts) expect(checkQuote(text, f.quote, f.status)).toBeNull();
+  });
+});
+
 describe("messages", () => {
   const ask = (tools: ReturnType<typeof box>["tools"], scribeId: string, date: string, slot: string) =>
     tools.run("message_scribe", { scribeId, date, slot, text: "Can you help?" });
@@ -106,11 +157,19 @@ describe("messages", () => {
     const sessions = [...new Map(questions.map((q) => [q.slotKey, q])).values()];
     const sameSession = questions.filter((q) => q.slotKey === KEY);
     expect(ask(tools, sameSession[0].scribeId, "2027-02-11", "PM").ok).toBe(true);
-    // One sitting waits there, so one spare question is allowed. A third is refused and costs nothing.
-    expect(ask(tools, sameSession[1].scribeId, "2027-02-11", "PM").ok).toBe(true);
-    expect(ask(tools, sameSession[2].scribeId, "2027-02-11", "PM").summary).toContain("already asked");
+    // One sitting waits there, so a second question is refused and costs nothing.
+    expect(ask(tools, sameSession[1].scribeId, "2027-02-11", "PM").summary).toContain("already asked");
     for (const q of sessions) ask(tools, q.scribeId, ...(q.slotKey.split("|") as [string, string]));
     expect(events.filter((e) => e.type === "message_sent")).toHaveLength(3);
+  });
+
+  it("lists only scribes worth asking: one for each sitting that waits after the best plan", () => {
+    const { tools } = box();
+    const { askThese } = tools.run("rank_questions", {}).data as { askThese: { scribeId: string; date: string; slot: string }[] };
+    expect(askThese.map((q) => `${q.date}|${q.slot}`).sort()).toEqual(best.waiting.map((s) => s.slotKey).sort());
+    expect(new Set(askThese.map((q) => q.scribeId)).size).toBe(askThese.length);
+    for (const q of askThese) expect(ask(tools, q.scribeId, q.date, q.slot).ok).toBe(true);
+    expect((tools.run("rank_questions", {}).data as { askThese: unknown[] }).askThese).toEqual([]);
   });
 
   it("adds the date itself and drops numbers the model wrote", () => {
@@ -141,7 +200,7 @@ describe("proposing", () => {
     const right = box();
     right.tools.run("propose_plan", { moves: best.moves, ...expected });
     expect(right.tools.run("propose_plan", { moves: best.moves, ...expected }).ok).toBe(true);
-    expect(right.events).toEqual([{ type: "proposal", moves: best.moves, before: best.before, after: best.after }]);
+    expect(right.events).toEqual([{ type: "proposal", moves: best.moves, before: best.before, after: best.after, by: "ai" }]);
   });
 
   it("reminds the agent once to ask about sittings that would still wait", () => {
@@ -163,6 +222,20 @@ describe("proposing", () => {
     expect(events.some((e) => e.type === "proposal")).toBe(false);
     tools.run("read_replies", {});
     expect(tools.run("propose_plan", plan).summary).not.toContain("unread replies");
+  });
+
+  it("refuses a plan while a clear answer is not saved", () => {
+    const { tools } = box({ inbox: [reply("Yes, I am free then.")] });
+    const plan = { moves: best.moves, ...expected };
+    expect(tools.run("propose_plan", plan).summary).toContain("not saved yet");
+    tools.run("record_availability", { replyId: "m1", day: "asked_day", status: "free", quote: "Yes, I am free then." });
+    expect(tools.run("propose_plan", plan).summary).not.toContain("not saved yet");
+  });
+
+  it("refuses a plan that is worse than the smallest fix", () => {
+    const one = engine.bestWithMoves(1);
+    const args = { moves: one.moves, expectedNoScribe: one.after.noScribe, expectedWaiting: one.after.waiting };
+    expect(box().tools.run("propose_plan", args).summary).toContain("better plan");
   });
 
   it("refuses a plan that breaks a rule or was already rejected", () => {
@@ -199,26 +272,40 @@ describe("the agent loop", () => {
     expect(proposal.after).toEqual(plan.after);
   });
 
-  it("retries once on a rate limit, then hands over with its results", async () => {
-    const steps: ScriptStep[] = [goodRun[0], () => httpError(429), () => httpError(429), ...goodRun.slice(1)];
-    const { types, used, openings, logged } = await play(steps);
-    expect(used.slice(0, 4)).toEqual(["a", "a", "a", "b"]);
-    expect(openings[3]).toContain("already did these steps");
-    expect(types.filter((t) => t === "start")).toHaveLength(2);
-    expect(types).toContain("proposal");
+  it("logs what failed, without the request, the reply or the error text", async () => {
+    const { logged, entries } = await play([() => httpError(503), ...goodRun]);
+    expect(entries[0]).toMatchObject({ event: "model_call_failed", kind: "overload", status: 503, model: "a", turn: 1, attempt: 1 });
+    expect(entries[0]).toHaveProperty("callMs");
+    expect(entries.at(-1)).toMatchObject({ event: "run_ended", by: "ai" });
     expect(logged).not.toContain("secret");
   });
 
-  it("says that the AI is unavailable when every model fails, without details", async () => {
-    const { events, used } = await play([() => httpError(503), () => httpError(503)]);
-    expect(used).toEqual(["a", "b"]);
-    expect(events.slice(-2)).toEqual([{ type: "error", code: "ai_unavailable", text: "The AI is unavailable right now." }, { type: "done" }]);
+  it("tells rate limits, overload, timeouts and lost connections apart", () => {
+    const limit = Object.assign(
+      new Error('{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier","retryDelay":"37s"}'),
+      { status: 429 },
+    );
+    expect(describeFailure(limit)).toMatchObject({ kind: "rate_limit", quota: "PerMinute", retryAfterMs: 37_000 });
+    expect(describeFailure(httpError(503)).kind).toBe("overload");
+    expect(describeFailure(new DOMException("x", "TimeoutError")).kind).toBe("timeout");
+    expect(describeFailure(new DOMException("x", "AbortError")).kind).toBe("timeout");
+    expect(describeFailure(new TypeError("fetch failed")).kind).toBe("connection");
+    expect(describeFailure(httpError(403)).kind).toBe("key");
+    expect(describeFailure("odd").kind).toBe("other");
   });
 
-  it("stops after 10 turns and asks for a human", async () => {
+  it("switches at once when a rate limit asks for a long wait", async () => {
+    const limit = Object.assign(new Error('"retryDelay":"37s"'), { status: 429 });
+    const { used, types } = await play([goodRun[0], () => limit, ...goodRun.slice(1)]);
+    expect(used.slice(0, 3)).toEqual(["a", "a", "b"]);
+    expect(types).toContain("proposal");
+  });
+
+  it("stops after 10 turns, and the rules finish", async () => {
     const { types, used } = await play(Array.from({ length: 20 }, () => () => [call("check_shortages")]));
     expect(used).toHaveLength(10);
-    expect(types.slice(-2)).toEqual(["needs_human", "done"]);
+    expect(types).toContain("takeover");
+    expect(types.at(-3)).toBe("proposal");
   });
 
   it("tells the model when to finish, and does not hold back a late plan", async () => {
@@ -240,7 +327,7 @@ describe("the agent loop", () => {
   it("survives unknown tools and wrong arguments", async () => {
     const { events, types } = await play([() => [call("approve_plan"), call("test_change", { moves: "all" })], () => "I stop.", () => "I stop."]);
     expect(events.find((e) => e.type === "tool_result")).toMatchObject({ ok: false });
-    expect(types.at(-2)).toBe("needs_human");
+    expect(types).toContain("takeover");
   });
 });
 

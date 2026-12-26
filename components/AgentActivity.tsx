@@ -7,6 +7,7 @@ interface Step {
   tool?: ToolName;
   why?: string;
   data?: unknown;
+  notice?: boolean;
   messages: InboxMessage[];
 }
 
@@ -23,15 +24,23 @@ function toSteps(events: AgentEvent[]): Step[] {
   let messages: InboxMessage[] = [];
   events.forEach((event, i) => {
     if (event.type === "start") {
-      const text = steps.length === 0 ? `Started ${modelName(event.model)}.` : `That model is busy or slow. Switched to ${modelName(event.model)}.`;
+      const text = steps.length === 0 ? `Started ${modelName(event.model)}.` : steps.at(-1)?.notice
+            ? `Continuing with ${modelName(event.model)}.`
+            : `That model did not answer. ${modelName(event.model)} continues from the same step.`;
       steps.push({ id: `e${i}`, text, messages: [] });
     } else if (event.type === "thinking_summary") why = event.text;
     else if (event.type === "message_sent" || event.type === "reply_received") messages.push(event.message);
     else if (event.type === "tool_result") {
       const routine = ["message_scribe", "read_replies", "record_availability"].includes(event.tool);
-      steps.push({ id: event.id, tool: event.tool, text: event.summary, why: routine ? undefined : why, data: event.data, messages });
+      steps.push({ id: `e${i}`, tool: event.tool, text: event.summary, why: routine ? undefined : why, data: event.data, messages });
       why = undefined;
       messages = [];
+    } else if (event.type === "takeover") {
+      why = undefined;
+      steps.push({ id: `e${i}`, text: event.text, notice: true, messages: [] });
+    } else if (event.type === "reconnecting") {
+      messages = [];
+      steps.push({ id: `e${i}`, text: "The connection was lost. Continuing from the last step.", notice: true, messages: [] });
     } else if (event.type === "needs_human" || event.type === "error") steps.push({ id: `e${i}`, text: event.text, messages: [] });
   });
   return steps;
@@ -70,7 +79,7 @@ export function AgentActivity({
       >
         <ol className="space-y-3">
           {steps.map((step) => (
-            <li key={step.id}>
+            <li key={step.id} className={step.notice ? "bg-waiting-tint p-2" : undefined}>
               <p className="font-bold">{step.text}</p>
               {step.why && <p>{step.why}</p>}
               {step.messages.map((m) => (

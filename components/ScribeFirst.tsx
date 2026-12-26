@@ -34,15 +34,18 @@ function useMedia(query: string, onServer: boolean): boolean {
 }
 
 /** The agent's plan first, then the other plans that the checker found. */
-function toResult(state: TimetableState, agentMoves: Move[] | null): CheckResult {
+function toResult(state: TimetableState, end: RunEnd, rejected: Move[][]): CheckResult {
   const engine = createEngine(state);
-  const fix = engine.findSmallestFix();
-  const options = Array.from({ length: state.settings.maxMoves + 1 }, (_, k) => engine.bestWithMoves(k));
-  const tested = agentMoves && engine.testChange(agentMoves);
-  if (!tested || tested.violations.length > 0) return { fix, options, byAgent: false };
   const key = (moves: Move[]) => moves.map((m) => `${m.examId}${m.toDate}${m.toSlot}`).sort().join();
-  const others = fix.plans.filter((p) => key(p.moves) !== key(agentMoves));
-  return { fix: { ...fix, plans: [tested.plan, ...others].slice(0, 3) }, options, byAgent: true };
+  const refused = new Set(rejected.map(key));
+  const found = engine.findSmallestFix(3 + rejected.length);
+  const fix = { ...found, plans: found.plans.filter((p) => !refused.has(key(p.moves))).slice(0, 3) };
+  const options = Array.from({ length: state.settings.maxMoves + 1 }, (_, k) => engine.bestWithMoves(k));
+  if (end.kind !== "proposal") return { fix, options, by: "search" };
+  const tested = engine.testChange(end.moves);
+  if (tested.violations.length > 0) return { fix, options, by: "search" };
+  const others = fix.plans.filter((p) => key(p.moves) !== key(end.moves));
+  return { fix: { ...fix, plans: [tested.plan, ...others].slice(0, 3) }, options, by: end.by };
 }
 
 export function ScribeFirst() {
@@ -78,12 +81,12 @@ export function ScribeFirst() {
         countOf(b, "Waiting for reply") - countOf(a, "Waiting for reply"),
     )[0];
 
-  const agent = useAgent((end: RunEnd) => {
+  const agent = useAgent((end, rejected) => {
     const latest = getState();
-    const next = toResult(latest, end.kind === "proposal" ? end.moves : null);
+    const next = toResult(latest, end, rejected);
     setCheck({ state: latest, result: next });
     const best = next.fix.plans[0];
-    const intro = end.kind === "proposal" ? "The agent has a plan." : end.text;
+    const intro = end.kind === "no_plan" ? end.text : end.by === "ai" ? "The agent has a plan." : "The AI stopped. The rule-based planner has a plan.";
     setAnnouncement(
       best
         ? `${intro} Moving ${plural(best.moves.length, "exam", "exams")} changes sittings with no scribe from ${best.before.noScribe} to ${best.after.noScribe}.`
@@ -111,6 +114,7 @@ export function ScribeFirst() {
       return;
     }
     agent.stop();
+    agent.forgetRejected();
     withMotion(() => {
       setSelectedId(selected?.exam.id ?? null);
       setState({ ...state, exams: applyMoves(state.exams, moves) });

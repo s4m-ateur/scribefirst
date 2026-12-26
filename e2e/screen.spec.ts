@@ -1,6 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { finishByRules } from "../lib/agent/planner";
+import { applyEvent } from "../lib/agent/progress";
 import { runAgent } from "../lib/agent/run";
+import { createToolbox } from "../lib/agent/toolbox";
 import type { AgentEvent, AgentRequest } from "../lib/agent/types";
 import { createEngine } from "../lib/engine";
 import { statusSentence } from "../lib/format";
@@ -8,7 +11,14 @@ import { createScenario } from "../lib/scenario";
 import { fakeModel, goodRun } from "../tests/fake-model";
 
 const engine = createEngine(createScenario());
-const best = engine.findSmallestFix().plans[0];
+
+/** What the rule-based planner should reach when the AI is down: the default in these tests. */
+const byRules: AgentEvent[] = [];
+const collect = (e: AgentEvent) => void byRules.push(e);
+const fresh: AgentRequest = { trigger: "check_timetable", state: createScenario(), inbox: [], rejected: [], messagesSent: 0 };
+finishByRules(createToolbox(fresh, collect), collect, "");
+const after = byRules.reduce(applyEvent, { state: fresh.state, inbox: [], messagesSent: 0 });
+const best = createEngine(after.state).findSmallestFix().plans[0];
 const start = statusSentence(engine.coverage().counts);
 const fixed = statusSentence(best.after);
 
@@ -166,11 +176,38 @@ test("the agent asks, saves replies and proposes, and a rejection makes it plan 
   await expect(statusLine(page)).not.toHaveText(start);
 });
 
-test("says when the AI is unavailable and still gives a plain-code result", async ({ page }) => {
+test("says when the AI is unavailable, and the rule-based planner finishes", async ({ page }) => {
   await page.getByRole("button", { name: "Check timetable" }).click();
-  await expect(page.getByText("The AI is unavailable right now.", { exact: true })).toBeVisible();
-  await expect(page.getByText("Worked out by plain code, not AI.")).toBeVisible();
+  await expect(page.getByText(/The AI is unavailable right now. The rule-based planner took over/)).toBeAttached();
+  await expect(page.getByText("The AI stopped, so the rule-based planner made this plan.")).toBeVisible();
+  await expect(page.getByText(/^Saved: /).first()).toBeAttached();
 });
+
+for (const [name, recovers] of [["continues with the AI", true], ["finishes with the rules", false]] as const) {
+  test(`a connection that breaks after the replies ${name}, and loses nothing`, async ({ page }) => {
+    const requests: AgentRequest[] = [];
+    await page.route("**/api/agent", async (route) => {
+      const request = route.request().postDataJSON() as AgentRequest;
+      requests.push(request);
+      const again = requests.length > 1;
+      if (again && !recovers) return route.abort("connectionreset");
+      const events: AgentEvent[] = [];
+      const steps = again ? goodRun.slice(2) : goodRun;
+      await runAgent(request, { models: ["gemini-test"], callModel: fakeModel(steps).callModel, emit: (e) => events.push(e) });
+      const cut = events.findIndex((e) => e.type === "state_patch");
+      await route.fulfill({ contentType: "application/x-ndjson", body: ndjson(again ? events : events.slice(0, cut)) });
+    });
+    await page.getByRole("button", { name: "Check timetable" }).click();
+    await expect(page.getByRole("heading", { name: recovers ? /The agent suggests/ : /Smallest fix/ })).toBeVisible();
+    await expect(page.getByText("The connection was lost. Continuing from the last step.")).toBeAttached();
+    expect(requests).toHaveLength(2);
+    const replies = requests[1].inbox.filter((m) => m.from === "scribe");
+    expect(replies.length).toBeGreaterThan(0);
+    expect(requests[1].messagesSent).toBe(replies.length);
+    for (const { text } of replies) await expect(page.getByText(text).first()).toBeAttached();
+    await expect(page.getByText(/^Saved: /).first()).toBeAttached();
+  });
+}
 
 test("shows a different option before approval", async ({ page }) => {
   await page.getByRole("button", { name: "Check timetable" }).click();

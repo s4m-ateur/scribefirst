@@ -15,9 +15,9 @@ export const WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Fri
 export type Weekday = (typeof WEEKDAY_NAMES)[number];
 
 const HEDGES =
-  /\?|\b(maybe|may be|perhaps|possibly|probably|might|not sure|unsure|depends|let me check|will check|will see|shayad|pata nahi|dekhta|dekhti|dekhna)\b|शायद|पता नहीं|देखता|देखती/iu;
+  /\?|\b(maybe|may be|perhaps|possibly|probably|might|not sure|unsure|depends|let me check|will check|will see|shayad|pata nahi|nahi pata|pakka nahi|puchna padega|dekhta|dekhti|dekhna)\b|शायद|पता नहीं|पक्का नहीं|देखता|देखती/iu;
 const NO_WORDS =
-  /\b(busy|can't|cannot|can not|won't|not free|not available|unavailable|sorry|exam|exams|nahi|nahin|no|tuition)\b|नहीं|व्यस्त|परीक्षा/iu;
+  /\b(busy|can't|cannot|can not|won't|not free|not available|unavailable|exam|exams|nahi|nahin|no|tuition)\b|नहीं|व्यस्त|परीक्षा/iu;
 const YES_WORDS =
   /\b(yes|yeah|sure|free|available|can come|can do|i can|okay|ok|works|haan|han|chalega|chalegi|aa sakta|aa sakti|theek)\b|हाँ|हां|खाली|आ सकता|आ सकती|चलेगा|ठीक/iu;
 
@@ -73,3 +73,47 @@ export const isOpenDate = (date: string, settings: Settings): boolean =>
   datesInRange(settings.windowStart, settings.windowEnd).includes(date) &&
   !isSunday(date) &&
   !settings.holidays.includes(date);
+
+const HARMLESS = /\b(no problem|no issue|no worries|koi problem nahi|not a problem)\b/giu;
+/** A negated yes, such as "can't come" or "free nahi hoon", so that its yes word does not count. */
+const NEGATED_YES =
+  /\b(can't|cannot|can not|won't|not|nahi|nahin|no)( be| able to| going to)*( (free|available|come|do|make it|aa sakta|aa sakti|chalega|chalegi))|\b(free|available|aa sakta|aa sakti|chalega|chalegi) (nahi|nahin)\b|(खाली|आ सकता|आ सकती|चलेगा) नहीं|नहीं (आ सकता|आ सकती|चलेगा)|\bi can't\b/giu;
+
+export interface ReplyFact {
+  day: "asked_day" | Weekday;
+  status: "free" | "busy";
+  /** The exact words that show it. */
+  quote: string;
+}
+
+/**
+ * The clear yes and no answers in a reply, by plain rules. Anything mixed or
+ * doubtful gives no fact, so it stays unknown.
+ */
+export function clearFacts(reply: string): ReplyFact[] {
+  const facts = new Map<ReplyFact["day"], ReplyFact | null>();
+  let doubt = false;
+  for (const clause of reply.match(/[^,.;!?।]+[,.;!?।]*/gu) ?? []) {
+    const text = tidy(clause).replace(HARMLESS, " ");
+    const days = WEEKDAY_NAMES.filter((d) => mentionsWeekday(text, d));
+    if (HEDGES.test(text)) {
+      if (days.length === 0) doubt = true;
+      for (const d of days) facts.set(d, null);
+      continue;
+    }
+    const yes = YES_WORDS.test(text.replace(NEGATED_YES, " "));
+    const no = NO_WORDS.test(text);
+    if (yes === no || days.length > 1) {
+      if (yes && no) for (const d of days.length > 0 ? days : (["asked_day"] as const)) facts.set(d, null);
+      continue;
+    }
+    const day = days[0] ?? "asked_day";
+    const status = yes ? "free" : "busy";
+    const earlier = facts.get(day);
+    if (earlier === undefined) facts.set(day, { day, status, quote: clause.trim() });
+    else if (earlier && earlier.status !== status) facts.set(day, null);
+  }
+  // A doubt without a weekday is about the day that was asked.
+  if (doubt) facts.delete("asked_day");
+  return [...facts.values()].filter((f) => f !== null);
+}

@@ -30,6 +30,8 @@ export interface AgentRequest {
   inbox: InboxMessage[];
   /** Plans the coordinator turned down, newest last. */
   rejected: { moves: Move[]; reason: string }[];
+  /** Messages already sent in this run. Above zero when a run continues after a lost connection. */
+  messagesSent: number;
 }
 
 export type AgentEvent =
@@ -40,7 +42,10 @@ export type AgentEvent =
   | { type: "message_sent"; message: InboxMessage }
   | { type: "reply_received"; message: InboxMessage }
   | { type: "state_patch"; scribeId: string; slotKey: SlotKey; availability: Availability }
-  | { type: "proposal"; moves: Move[]; before: Counts; after: Counts }
+  | { type: "proposal"; moves: Move[]; before: Counts; after: Counts; by: "ai" | "rules" }
+  /** The AI stopped, and the rule-based planner finishes the run. */
+  | { type: "takeover"; text: string }
+  | { type: "reconnecting" }
   | { type: "needs_human"; text: string }
   | { type: "error"; code: "ai_unavailable" | "too_many_runs" | "bad_request"; text: string }
   | { type: "done" };

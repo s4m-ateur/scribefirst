@@ -1,4 +1,5 @@
-import type { FunctionCall, GenerateContentResponse } from "@google/genai";
+import type { Content, FunctionCall, GenerateContentResponse } from "@google/genai";
+import { clearFacts } from "../lib/agent/replies";
 import type { CallModel } from "../lib/agent/run";
 
 /** What the model has been told so far: each tool's latest result. */
@@ -6,17 +7,17 @@ export type Seen = Record<string, Record<string, unknown> | undefined>;
 export type ScriptStep = (seen: Seen) => FunctionCall[] | string | Error;
 
 /** Stands in for Gemini in tests. Each step may look at earlier tool results, like a model would. */
-export function fakeModel(steps: ScriptStep[]): { callModel: CallModel; models: string[]; openings: string[] } {
+export function fakeModel(steps: ScriptStep[]): { callModel: CallModel; models: string[]; contents: Content[][] } {
   const seen: Seen = {};
   const models: string[] = [];
-  const openings: string[] = [];
+  const seenContents: Content[][] = [];
   let at = 0;
   return {
     models,
-    openings,
+    contents: seenContents,
     callModel: async (model, { contents }) => {
       models.push(model);
-      openings.push(contents[0].parts?.[0].text ?? "");
+      seenContents.push([...contents]);
       for (const part of contents.at(-1)?.parts ?? []) {
         if (part.functionResponse) seen[part.functionResponse.name!] = part.functionResponse.response;
       }
@@ -35,9 +36,8 @@ export const httpError = (status: number) => Object.assign(new Error("secret req
 export const goodRun: ScriptStep[] = [
   () => [call("check_shortages", { why: "I want to see where help is missing." }), call("rank_questions")],
   (seen) => {
-    const questions = seen.rank_questions!.questions as { scribeId: string; date: string; slot: string }[];
-    const sessions = new Map(questions.map((q) => [`${q.date}${q.slot}`, q]));
-    return [...sessions.values()].map((q) =>
+    const questions = seen.rank_questions!.askThese as { scribeId: string; date: string; slot: string }[];
+    return questions.map((q) =>
       call("message_scribe", { scribeId: q.scribeId, date: q.date, slot: q.slot, text: "Could you write for a student?" }),
     );
   },
@@ -45,14 +45,7 @@ export const goodRun: ScriptStep[] = [
   (seen) => {
     const replies = seen.read_replies!.replies as { replyId: string; text: string }[];
     return [
-      ...replies.map((r) =>
-        call("record_availability", {
-          replyId: r.replyId,
-          day: "asked_day",
-          status: /yes|free|haan|sure|theek|हाँ/i.test(r.text) ? "free" : "busy",
-          quote: r.text,
-        }),
-      ),
+      ...replies.flatMap((r) => clearFacts(r.text).map((fact) => call("record_availability", { replyId: r.replyId, ...fact }))),
       call("find_smallest_fix", { why: "Replies changed what we know." }),
     ];
   },

@@ -7,8 +7,8 @@ export interface CheckResult {
   fix: FixResult;
   /** The best timetable with 0, up to 1 and up to 2 moves. */
   options: Plan[];
-  /** True when the first plan was proposed by the AI agent. */
-  byAgent: boolean;
+  /** Who proposed the first plan. The other options come from the plain search. */
+  by: "ai" | "rules" | "search";
 }
 
 const namesOf = (state: TimetableState, ids: string[]) =>
@@ -30,6 +30,7 @@ export function Proposal({
   const [reason, setReason] = useState("");
   const { fix, options } = result;
   const plan = fix.plans[index];
+  const by = index === 0 ? result.by : "search";
   const box = "rounded-md border-2 border-action bg-surface p-4 md:p-6";
 
   if (!plan) {
@@ -59,7 +60,7 @@ export function Proposal({
       <div className="grid gap-x-12 gap-y-5 lg:grid-cols-2">
         <div>
           <h2 id="proposal-title" className="text-2xl font-bold">
-            {result.byAgent && index === 0 ? "The agent suggests" : "Smallest fix"}: move {plural(plan.moves.length, "exam", "exams")}
+            {by === "ai" ? "The agent suggests" : "Smallest fix"}: move {plural(plan.moves.length, "exam", "exams")}
           </h2>
           <ul className="mt-3 space-y-3">
             {plan.moves.map((move) => {
@@ -102,7 +103,11 @@ export function Proposal({
         )}
         {!rejecting && <Button onClick={() => setRejecting(true)}>Reject with a reason</Button>}
         <p>
-          {result.byAgent && index === 0 ? "Planned by the AI agent. Counts checked by plain code." : "Worked out by plain code, not AI."}
+          {by === "ai"
+            ? "Planned by the AI agent. Counts checked by plain code."
+            : by === "rules"
+              ? "The AI stopped, so the rule-based planner made this plan."
+              : "Worked out by plain code, not AI."}
         </p>
       </div>
       {rejecting && (

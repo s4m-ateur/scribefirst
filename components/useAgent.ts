@@ -1,33 +1,42 @@
 import { useRef, useState } from "react";
-import type { Move, TimetableState } from "@/lib/engine";
+import { finishByRules } from "@/lib/agent/planner";
+import { applyEvent, type Progress } from "@/lib/agent/progress";
+import { createToolbox } from "@/lib/agent/toolbox";
 import type { AgentEvent, AgentRequest, InboxMessage, Trigger } from "@/lib/agent/types";
+import type { Move } from "@/lib/engine";
 import { getState, setState } from "@/lib/store";
+
+/** The server sends something every three seconds, so a longer silence means that the connection is dead. */
+const SILENCE_MS = 10_000;
+
+function readWithLimit<T>(read: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const silence = new Promise<never>((_, fail) => {
+    timer = setTimeout(() => fail(new Error("The connection went silent.")), SILENCE_MS);
+  });
+  return Promise.race([read, silence]).finally(() => clearTimeout(timer));
+}
 
 async function* readEvents(response: Response): AsyncGenerator<AgentEvent> {
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   let rest = "";
   while (true) {
-    const { value, done } = await reader.read();
+    const { value, done } = await readWithLimit(reader.read());
     const lines = (rest + (value ?? "")).split("\n");
-    rest = done ? "" : lines.pop()!;
+    rest = lines.pop()!; // An unfinished last line is dropped if the connection ends here.
     for (const line of lines) if (line.trim()) yield JSON.parse(line) as AgentEvent;
     if (done) return;
   }
 }
 
-function applyPatch(state: TimetableState, patch: Extract<AgentEvent, { type: "state_patch" }>): TimetableState {
-  return {
-    ...state,
-    scribes: state.scribes.map((s) =>
-      s.id === patch.scribeId ? { ...s, availability: { ...s.availability, [patch.slotKey]: patch.availability } } : s,
-    ),
-  };
-}
+export type RunEnd = { kind: "proposal"; moves: Move[]; by: "ai" | "rules" } | { kind: "no_plan"; text: string };
 
-export type RunEnd = { kind: "proposal"; moves: Move[] } | { kind: "no_plan"; text: string } | { kind: "failed"; text: string };
-
-/** Runs the agent on the server and applies what scribes said as it streams in. */
-export function useAgent(onEnd: (end: RunEnd) => void) {
+/**
+ * Runs the agent on the server and applies what scribes said as it streams in.
+ * If the connection is lost, the run continues from the last event: first on the
+ * server, and if that fails too, with the rule-based planner in this browser.
+ */
+export function useAgent(onEnd: (end: RunEnd, rejected: Move[][]) => void) {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [running, setRunning] = useState(false);
   const inbox = useRef<InboxMessage[]>([]);
@@ -46,30 +55,50 @@ export function useAgent(onEnd: (end: RunEnd) => void) {
     abort.current = control;
     setEvents([]);
     setRunning(true);
-    let end: RunEnd = { kind: "failed", text: "The AI is unavailable right now." };
-    try {
-      const body: AgentRequest = { trigger, state: getState(), inbox: inbox.current, rejected: rejected.current };
-      const response = await fetch("/api/agent", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-        signal: control.signal,
-      });
-      for await (const event of readEvents(response)) {
-        if (control.signal.aborted) return;
-        setEvents((all) => [...all, event]);
-        if (event.type === "state_patch") setState(applyPatch(getState(), event));
-        if (event.type === "message_sent" || event.type === "reply_received") inbox.current = [...inbox.current, event.message];
-        if (event.type === "proposal") end = { kind: "proposal", moves: event.moves };
-        if (event.type === "needs_human") end = { kind: "no_plan", text: event.text };
-        if (event.type === "error") end = { kind: "failed", text: event.text };
+
+    let progress: Progress = { state: getState(), inbox: inbox.current, messagesSent: 0 };
+    let end: RunEnd | null = null;
+    const show = (event: AgentEvent) => {
+      const before = progress.state;
+      progress = applyEvent(progress, event);
+      inbox.current = progress.inbox;
+      if (progress.state !== before) setState(progress.state);
+      if (event.type === "proposal") end = { kind: "proposal", moves: event.moves, by: event.by };
+      if (event.type === "needs_human") end = { kind: "no_plan", text: event.text };
+      setEvents((all) => [...all, event]);
+    };
+    const body = (): AgentRequest => ({ trigger, ...progress, rejected: rejected.current });
+
+    let problem = "The connection to the AI was lost twice.";
+    for (let attempt = 0; attempt < 2 && !end; attempt++) {
+      if (attempt > 0) show({ type: "reconnecting" });
+      let refused = false;
+      try {
+        const response = await fetch("/api/agent", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body()),
+          signal: control.signal,
+        });
+        for await (const event of readEvents(response)) {
+          if (control.signal.aborted) return;
+          if (event.type === "error") {
+            problem = event.text;
+            refused = true;
+          } else show(event);
+        }
+      } catch {
+        // The connection failed or went silent. Try again, then use the rules.
       }
-    } catch {
-      if (control.signal.aborted) return; // Stopped on purpose.
+      if (control.signal.aborted) return;
+      if (refused) break;
     }
-    if (control.signal.aborted) return;
+    if (!end) {
+      const request = body();
+      finishByRules(createToolbox(request, show), show, problem);
+    }
     setRunning(false);
-    onEnd(end);
+    if (end) onEnd(end, rejected.current.map((r) => r.moves));
   }
 
   return {
@@ -80,6 +109,10 @@ export function useAgent(onEnd: (end: RunEnd) => void) {
     reject(moves: Move[], reason: string) {
       rejected.current = [...rejected.current, { moves, reason }].slice(-5);
       void run("proposal_rejected");
+    },
+    /** For a new timetable, where the old reasons may no longer hold. */
+    forgetRejected() {
+      rejected.current = [];
     },
     clear() {
       stop();

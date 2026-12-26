@@ -35,6 +35,7 @@ const schema = z.object({
       }),
     )
     .max(5),
+  messagesSent: z.number().int().min(0).max(20),
 });
 
 /** Checks everything the browser sends. Returns null if any part is wrong. */
