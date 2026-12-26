@@ -1,4 +1,4 @@
-import { datesInRange, isSunday, slotKey, SLOTS } from "./engine/dates";
+import { datesInRange, isSecondSaturday, isSunday, slotKey, SLOTS } from "./engine/dates";
 import type { Candidate, Exam, RulePack, SchoolEvent, Scribe, Slot, TimetableState } from "./engine/types";
 import { createRandom } from "./random";
 
@@ -97,7 +97,8 @@ export function createScenario(seed: number = SCENARIO_SEED): TimetableState {
   const random = createRandom(seed);
   const windowStart = "2027-02-01";
   const windowEnd = "2027-02-20";
-  const holidays = ["2027-02-15"];
+  const festival = "2027-02-15";
+  const holidays = [...datesInRange(windowStart, windowEnd).filter(isSecondSaturday), festival];
 
   const schoolEvents: SchoolEvent[] = HALF_YEARLY.flatMap(({ schoolId, slot, from, to }) =>
     datesInRange(from, to)
@@ -123,17 +124,16 @@ export function createScenario(seed: number = SCENARIO_SEED): TimetableState {
     };
   });
 
-  const openDates = datesInRange(windowStart, windowEnd).filter(
-    (date) => !isSunday(date) && !holidays.includes(date),
-  );
+  const calendarDates = datesInRange(windowStart, windowEnd).filter((date) => !isSunday(date) && date !== festival);
   const scribes: Scribe[] = SCRIBE_NAMES.map((name, i) => {
     const first = random.int(LANGUAGES.length);
     const second = (first + 1 + random.int(LANGUAGES.length - 1)) % LANGUAGES.length;
     const availability: Scribe["availability"] = {};
-    for (const date of openDates) {
+    for (const date of calendarDates) {
       for (const slot of SLOTS) {
         // Scribes share part of their calendar. The rest stays unknown until someone asks.
         const roll = random.next();
+        if (holidays.includes(date)) continue;
         if (roll < 0.15) availability[slotKey(date, slot)] = { status: "free", source: "calendar" };
         else if (roll < 0.45) availability[slotKey(date, slot)] = { status: "busy", source: "calendar" };
       }

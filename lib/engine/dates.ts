@@ -36,3 +36,9 @@ export function datesInRange(start: string, end: string): string[] {
   for (let day = dayNumber(start); day <= dayNumber(end); day++) dates.push(fromDayNumber(day));
   return dates;
 }
+
+/** Second Saturdays are holidays. The 2nd Saturday of a month is always on day 8 to 14. */
+export function isSecondSaturday(date: string): boolean {
+  const day = Number(date.slice(8));
+  return new Date(dayNumber(date) * DAY_MS).getUTCDay() === 6 && day >= 8 && day <= 14;
+}

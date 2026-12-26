@@ -3,6 +3,7 @@ import {
   checkMoves,
   createEngine,
   effectiveAvailability,
+  isSecondSaturday,
   isSunday,
   schoolEventKeys,
   slotKey,
@@ -50,5 +51,31 @@ describe("demo scenario", () => {
     expect(best.moves.length).toBeGreaterThanOrEqual(1);
     expect(best.moves.length).toBeLessThanOrEqual(2);
     expect(best.after.noScribe).toBe(0);
+  });
+
+  it("treats second Saturdays as holidays", () => {
+    expect(["2027-02-06", "2027-02-13", "2027-02-20", "2027-05-08", "2027-02-10"].map(isSecondSaturday)).toEqual([
+      false, true, false, true, false,
+    ]);
+    expect(state.settings.holidays).toContain("2027-02-13");
+    expect(checkMoves(state, [{ examId: "com-2", toDate: "2027-02-13", toSlot: "AM" }]).map((v) => v.code)).toEqual([
+      "holiday",
+    ]);
+  });
+
+  // These numbers are the story the demo tells. If one changes, check the README and the video too.
+  it.each([
+    ["now", 0, { covered: 34, waiting: 6, noScribe: 7 }],
+    ["up to 1 move", 1, { covered: 39, waiting: 6, noScribe: 2 }],
+    ["up to 2 moves", 2, { covered: 44, waiting: 3, noScribe: 0 }],
+  ])("keeps the demo counts: %s", (_, moves, expected) => {
+    const plan = engine.bestWithMoves(moves);
+    expect(plan.after).toMatchObject(expected);
+    expect(plan.moves.length).toBeLessThanOrEqual(moves);
+
+    const sittings = state.candidates.reduce((sum, c) => sum + c.examIds.length, 0);
+    expect(sittings).toBe(47);
+    expect(plan.after.total).toBe(sittings);
+    expect(plan.after.covered + plan.after.waiting + plan.after.noScribe).toBe(sittings);
   });
 });
