@@ -10,14 +10,15 @@ export interface ExamView {
   movedFrom?: Exam;
 }
 
-const ORDER: SittingLabel[] = ["No scribe", "Waiting for reply", "Covered"];
+export const countOf = (view: ExamView, label: SittingLabel) => view.sittings.filter((s) => s.label === label).length;
 
-export function StatusCounts({ sittings }: { sittings: SittingResult[] }) {
-  if (sittings.length === 0) return <span>No students need a scribe</span>;
-  return ORDER.map((label) => {
-    const count = sittings.filter((s) => s.label === label).length;
-    return count > 0 ? <Status key={label} label={label} count={count} /> : null;
-  });
+/** Only the most serious status. The exam's details have the rest. */
+function CardStatus({ view }: { view: ExamView }) {
+  for (const label of ["No scribe", "Waiting for reply"] as const) {
+    const count = countOf(view, label);
+    if (count > 0) return <Status label={label} count={count} />;
+  }
+  return <Status label="Covered" />;
 }
 
 export function ExamButton({
@@ -29,7 +30,7 @@ export function ExamButton({
   selected: boolean;
   onSelect: (examId: string) => void;
 }) {
-  const { exam, programme, sittings, movedFrom } = view;
+  const { exam, programme, movedFrom } = view;
   return (
     <button
       type="button"
@@ -37,20 +38,17 @@ export function ExamButton({
       aria-pressed={selected}
       onClick={() => onSelect(exam.id)}
       style={{ viewTransitionName: `exam-${exam.id}` }}
-      className={`flex min-h-11 w-full flex-col items-start gap-1 rounded-md border bg-surface p-1.5 text-left hover:border-action ${
+      className={`flex min-h-11 w-full flex-col items-start rounded-sm border bg-surface p-1.5 text-left leading-snug hover:border-action ${
         selected ? "border-action outline-2 outline-action" : "border-line"
       }`}
     >
-      <span className="font-bold leading-snug">{exam.subject}</span>
-      <span className="leading-snug">{programme}</span>
-      <StatusCounts sittings={sittings} />
-      {exam.locked && <span className="leading-snug">Date locked</span>}
+      <span className="font-bold">{exam.subject}</span>
+      <span>{programme}</span>
+      <CardStatus view={view} />
       {movedFrom && (
-        <span className="border-l-4 border-action pl-2 leading-snug">
+        <span className="mt-1 text-action">
           Moved from {formatDate(movedFrom.date)}
-          {movedFrom.slot !== exam.slot || movedFrom.date === exam.date
-            ? `, ${SLOT_NAMES[movedFrom.slot].toLowerCase()}`
-            : ""}
+          {movedFrom.date === exam.date && `, ${SLOT_NAMES[movedFrom.slot].toLowerCase()}`}
         </span>
       )}
     </button>

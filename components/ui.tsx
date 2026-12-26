@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps } from "react";
 import type { Counts } from "@/lib/engine";
 
 export function Button({ primary = false, ...props }: ComponentProps<"button"> & { primary?: boolean }) {
@@ -15,14 +15,6 @@ export function Button({ primary = false, ...props }: ComponentProps<"button"> &
   );
 }
 
-export function Panel({ labelledBy, children }: { labelledBy: string; children: ReactNode }) {
-  return (
-    <section aria-labelledby={labelledBy} className="rounded-md border border-line bg-surface p-4">
-      {children}
-    </section>
-  );
-}
-
 export function CountsTable({
   caption,
   rows,
@@ -32,12 +24,12 @@ export function CountsTable({
 }) {
   return (
     <table className="w-full border-collapse tabular-nums">
-      <caption className="pb-1 text-left">{caption}</caption>
+      <caption className="pb-1 text-left font-bold">{caption}</caption>
       <thead>
         <tr className="border-b border-ink">
           <td />
-          {["No scribe", "Waiting for reply", "Covered"].map((name) => (
-            <th key={name} scope="col" className="px-1 py-1 text-right align-bottom font-normal leading-tight">
+          {["No scribe", "Waiting"].map((name) => (
+            <th key={name} scope="col" className="px-1 py-1 text-right font-normal">
               {name}
             </th>
           ))}
@@ -49,9 +41,8 @@ export function CountsTable({
             <th scope="row" className="py-1.5 pr-1 text-left font-[inherit]">
               {name}
             </th>
-            <td className="px-1 text-right">{counts.noScribe}</td>
-            <td className="px-1 text-right">{counts.waiting}</td>
-            <td className="px-1 text-right">{counts.covered}</td>
+            <td className="px-1 text-right text-xl">{counts.noScribe}</td>
+            <td className="px-1 text-right text-xl">{counts.waiting}</td>
           </tr>
         ))}
       </tbody>

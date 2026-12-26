@@ -1,8 +1,7 @@
 import { useState } from "react";
 import type { FixResult, Move, Plan, TimetableState } from "@/lib/engine";
 import { formatWhen, plural } from "@/lib/format";
-import { Status } from "./Status";
-import { Button, CountsTable, Panel } from "./ui";
+import { Button, CountsTable } from "./ui";
 
 export interface CheckResult {
   fix: FixResult;
@@ -12,16 +11,6 @@ export interface CheckResult {
 
 const namesOf = (state: TimetableState, ids: string[]) =>
   [...new Set(ids)].map((id) => state.candidates.find((c) => c.id === id)?.name).join(", ");
-
-function MoveLine({ state, move }: { state: TimetableState; move: Move }) {
-  const exam = state.exams.find((e) => e.id === move.examId)!;
-  return (
-    <>
-      <strong>{exam.subject}</strong> from {formatWhen(exam.date, exam.slot)} to{" "}
-      <strong>{formatWhen(move.toDate, move.toSlot)}</strong>
-    </>
-  );
-}
 
 export function Proposal({
   state,
@@ -35,12 +24,13 @@ export function Proposal({
   const [index, setIndex] = useState(0);
   const { fix, options } = result;
   const plan = fix.plans[index];
+  const box = "rounded-md border-2 border-action bg-surface p-4 md:p-6";
 
   if (!plan) {
     const settled = fix.before.noScribe === 0 && fix.before.waiting === 0;
     return (
-      <Panel labelledBy="proposal-title">
-        <h2 id="proposal-title" className="text-xl font-bold">
+      <section aria-labelledby="proposal-title" className={box}>
+        <h2 id="proposal-title" className="text-2xl font-bold">
           {settled ? "No change needed" : "No helpful change found"}
         </h2>
         <p className="mt-1">
@@ -51,84 +41,61 @@ export function Proposal({
         {fix.affectedCandidateIds.length > 0 && (
           <p className="mt-1">Students with no scribe: {namesOf(state, fix.affectedCandidateIds)}.</p>
         )}
-      </Panel>
+      </section>
     );
   }
 
-  return (
-    <Panel labelledBy="proposal-title">
-      <h2 id="proposal-title" className="text-xl font-bold">
-        Suggested change: move {plural(plan.moves.length, "exam", "exams")}
-      </h2>
-      <p>Found by the timetable checker, which is plain code and not AI. Nothing changes until you approve.</p>
+  // Each step that really uses that many moves, ending with the plan on show.
+  const steps = options.filter((o, k) => o.moves.length === k && k < plan.moves.length);
 
-      <div className="mt-3 grid gap-x-8 gap-y-4 lg:grid-cols-2">
+  return (
+    <section aria-labelledby="proposal-title" className={box}>
+      <div className="grid gap-x-12 gap-y-5 lg:grid-cols-2">
         <div>
-          {fix.plans.length > 1 && (
-            <fieldset className="mb-3">
-              <legend className="font-bold">Choose a plan</legend>
-              {fix.plans.map((p, i) => (
-                <label key={i} className="flex min-h-11 items-center gap-2">
-                  <input
-                    type="radio"
-                    name="plan"
-                    className="size-5 shrink-0 accent-action"
-                    checked={i === index}
-                    onChange={() => setIndex(i)}
-                  />
-                  <span className="tabular-nums">
-                    Plan {i + 1}: {plural(p.moves.length, "exam", "exams")} moved by{" "}
-                    {plural(p.totalDaysMoved, "day", "days")} in total
+          <h2 id="proposal-title" className="text-2xl font-bold">
+            Smallest fix: move {plural(plan.moves.length, "exam", "exams")}
+          </h2>
+          <ul className="mt-3 space-y-3">
+            {plan.moves.map((move) => {
+              const exam = state.exams.find((e) => e.id === move.examId)!;
+              return (
+                <li key={move.examId}>
+                  <span className="text-lg font-bold">
+                    {exam.subject} to {formatWhen(move.toDate, move.toSlot)}
                   </span>
-                </label>
-              ))}
-            </fieldset>
-          )}
-          <h3 className="font-bold">What moves</h3>
-          <ul className="list-disc space-y-1 pl-5">
-            {plan.moves.map((move) => (
-              <li key={move.examId}>
-                <MoveLine state={state} move={move} />
-              </li>
-            ))}
+                  <br />
+                  Now {formatWhen(exam.date, exam.slot)}
+                </li>
+              );
+            })}
           </ul>
         </div>
-
-        <div className="space-y-4">
-          <CountsTable
-            caption={`Before and after plan ${index + 1}, out of ${plan.after.total} sittings`}
-            rows={[
-              { name: "Before", counts: plan.before },
-              { name: "After", counts: plan.after, strong: true },
-            ]}
-          />
-          <CountsTable
-            caption="Best result for each number of moves"
-            rows={options.map((o, i) => ({
-              name: i === 0 ? "No moves" : i === 1 ? "Up to 1 move" : `Up to ${i} moves`,
-              counts: o.after,
-            }))}
-          />
-        </div>
+        <CountsTable
+          caption="Exam sittings that are not covered"
+          rows={[
+            ...steps.map((o, k) => ({ name: k === 0 ? "Now" : `Move ${plural(k, "exam", "exams")}`, counts: o.after })),
+            { name: `Move ${plural(plan.moves.length, "exam", "exams")}`, counts: plan.after, strong: true },
+          ]}
+        />
       </div>
 
-      <h3 className="mt-3 font-bold">Still not covered after this plan</h3>
-      {plan.unresolved.length + plan.waiting.length === 0 && <p>Nobody. Every sitting has a scribe.</p>}
       {plan.unresolved.length > 0 && (
-        <p className="mt-1 flex flex-wrap gap-2">
-          <Status label="No scribe" /> {namesOf(state, plan.unresolved.map((s) => s.candidateId))}
-        </p>
+        <p className="mt-4">Still no scribe: {namesOf(state, plan.unresolved.map((s) => s.candidateId))}.</p>
       )}
       {plan.waiting.length > 0 && (
-        <p className="mt-1 flex flex-wrap gap-2">
-          <Status label="Waiting for reply" /> {namesOf(state, plan.waiting.map((s) => s.candidateId))}
-        </p>
+        <p className="mt-4">Still waiting for a reply: {namesOf(state, plan.waiting.map((s) => s.candidateId))}.</p>
       )}
-      <div className="mt-4">
+      <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
         <Button primary onClick={() => onApprove(plan.moves)}>
-          Approve plan {index + 1}
+          Approve this change
         </Button>
+        {fix.plans.length > 1 && (
+          <Button onClick={() => setIndex((index + 1) % fix.plans.length)}>
+            Show another option ({index + 1} of {fix.plans.length})
+          </Button>
+        )}
+        <p>Worked out by plain code, not AI.</p>
       </div>
-    </Panel>
+    </section>
   );
 }

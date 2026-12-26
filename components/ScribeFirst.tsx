@@ -6,13 +6,11 @@ import { applyMoves, createEngine, type Move, type TimetableState } from "@/lib/
 import { plural, statusSentence } from "@/lib/format";
 import { DRAFT, getServerState, getState, setState, subscribe } from "@/lib/store";
 import { Calendar, ExamList } from "./Calendar";
-import type { ExamView } from "./ExamButton";
+import { countOf, type ExamView } from "./ExamButton";
 import { ExamDetails } from "./ExamDetails";
 import { Proposal, type CheckResult } from "./Proposal";
 import { Rules } from "./Rules";
-import { Status } from "./Status";
 import { Button } from "./ui";
-import { WhatIf } from "./WhatIf";
 
 /** Shows exam cards travelling to their new place, unless the user prefers less motion. */
 function withMotion(update: () => void) {
@@ -28,7 +26,6 @@ export function ScribeFirst() {
 
   const [view, setView] = useState<"calendar" | "list">("calendar");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [whatIfExam, setWhatIfExam] = useState("");
   const [checking, setChecking] = useState(false);
   const [check, setCheck] = useState<{ state: TimetableState; result: CheckResult } | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -47,7 +44,14 @@ export function ScribeFirst() {
       ...(moved ? { movedFrom: draft } : {}),
     };
   });
-  const selected = views.find((v) => v.exam.id === selectedId);
+  // Until someone picks an exam, show the one with the biggest problem.
+  const selected =
+    views.find((v) => v.exam.id === selectedId) ??
+    [...views].sort(
+      (a, b) =>
+        countOf(b, "No scribe") - countOf(a, "No scribe") ||
+        countOf(b, "Waiting for reply") - countOf(a, "Waiting for reply"),
+    )[0];
 
   function runCheck() {
     setChecking(true);
@@ -75,8 +79,8 @@ export function ScribeFirst() {
       return;
     }
     withMotion(() => {
+      setSelectedId(selected?.exam.id ?? null);
       setState({ ...state, exams: applyMoves(state.exams, moves) });
-      setWhatIfExam("");
       setAnnouncement(`Timetable updated. ${statusSentence(plan.after)}.`);
     });
     statusHeading.current?.focus();
@@ -87,25 +91,22 @@ export function ScribeFirst() {
       setState(DRAFT);
       setCheck(null);
       setSelectedId(null);
-      setWhatIfExam("");
       setView("calendar");
       setAnnouncement("Demo reset to the draft timetable.");
     });
   }
 
-  function closeDetails() {
-    const examId = selectedId;
-    setSelectedId(null);
-    const cards = document.querySelectorAll<HTMLElement>(`[data-exam="${examId}"]`);
+  function select(examId: string) {
+    flushSync(() => setSelectedId(examId));
+    document.getElementById("details-title")?.focus();
+  }
+
+  function backToTimetable() {
+    const cards = document.querySelectorAll<HTMLElement>(`[data-exam="${selected?.exam.id}"]`);
     [...cards].find((card) => card.offsetParent !== null)?.focus();
   }
 
-  function tryDate(examId: string) {
-    setWhatIfExam(examId);
-    document.getElementById("whatif-exam")?.focus();
-  }
-
-  const listProps = { views, settings: state.settings, selectedId, onSelect: setSelectedId };
+  const listProps = { views, settings: state.settings, selectedId: selected?.exam.id ?? null, onSelect: select };
 
   return (
     <>
@@ -116,64 +117,51 @@ export function ScribeFirst() {
         Skip to the timetable
       </a>
       <header className="border-b border-line bg-surface">
-        <div className="mx-auto flex max-w-[90rem] flex-wrap items-center justify-between gap-4 px-4 py-4 md:px-6">
-          <div>
-            <h1 className="text-2xl font-bold">ScribeFirst</h1>
-            <p>Finds exams that clash with scribes&apos; school exams, and the smallest date change that fixes it.</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button primary onClick={runCheck} disabled={checking} aria-busy={checking}>
-              {checking ? "Checking…" : "Check timetable"}
-            </Button>
-            <Button onClick={reset}>Reset demo</Button>
-          </div>
+        <div className="mx-auto max-w-[84rem] px-4 py-4 md:px-6">
+          <h1 className="text-xl font-bold">ScribeFirst</h1>
+          <p>Checks exam dates before they are published, so that every student who needs a scribe has one.</p>
         </div>
       </header>
 
-      <main id="main" tabIndex={-1} className="mx-auto max-w-[90rem] space-y-6 px-4 py-6 md:px-6">
+      <main id="main" tabIndex={-1} className="mx-auto max-w-[84rem] space-y-8 px-4 py-8 md:px-6">
         <section aria-labelledby="status-title">
-          <h2 id="status-title" ref={statusHeading} tabIndex={-1} className="text-2xl font-bold tabular-nums md:text-3xl">
+          <h2 id="status-title" ref={statusHeading} tabIndex={-1} className="text-3xl font-bold tabular-nums md:text-4xl">
             {statusSentence(coverage.counts)}
           </h2>
-          <p className="mt-2 flex flex-wrap gap-2">
-            <Status label="No scribe" count={coverage.counts.noScribe} />
-            <Status label="Waiting for reply" count={coverage.counts.waiting} />
-            <Status label="Covered" count={coverage.counts.covered} />
+          <p className="mt-2 max-w-[42rem] text-lg">
+            A sitting is one student taking one exam. A scribe writes down the student&apos;s answers. These scribes are
+            school students, so they cannot come when their own school has exams.
           </p>
-          <p className="mt-2">
-            {state.collegeName}, draft timetable. Demo data: all people, schools and colleges are fictional.
-          </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button primary={!result} onClick={runCheck} disabled={checking} aria-busy={checking}>
+              {checking ? "Checking…" : "Check timetable"}
+            </Button>
+            {state !== DRAFT && <Button onClick={reset}>Reset demo</Button>}
+          </div>
         </section>
 
         <p role="status" className="sr-only">
           {announcement}
         </p>
 
-        {result && <Proposal key={JSON.stringify(result.fix.plans[0]?.moves)} state={state} result={result} onApprove={approve} />}
+        {result && (
+          <Proposal key={JSON.stringify(result.fix.plans[0]?.moves)} state={state} result={result} onApprove={approve} />
+        )}
 
         <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
           <section aria-labelledby="timetable-title">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="mb-2 flex items-center justify-between gap-2">
               <h2 id="timetable-title" className="text-xl font-bold">
                 Exam timetable
               </h2>
-              <div role="group" aria-label="Timetable view" className="hidden md:flex">
-                {(["calendar", "list"] as const).map((name) => (
-                  <button
-                    key={name}
-                    type="button"
-                    aria-pressed={view === name}
-                    onClick={() => setView(name)}
-                    className={`min-h-11 border border-ink px-4 first:rounded-l-md last:-ml-px last:rounded-r-md ${
-                      view === name ? "bg-ink font-bold text-white" : "bg-surface"
-                    }`}
-                  >
-                    {name === "calendar" ? "Calendar" : "List"}
-                  </button>
-                ))}
-              </div>
+              <button
+                type="button"
+                onClick={() => setView(view === "calendar" ? "list" : "calendar")}
+                className="hidden min-h-11 px-2 text-action underline underline-offset-4 md:block"
+              >
+                {view === "calendar" ? "Show as a list" : "Show as a calendar"}
+              </button>
             </div>
-            <p className="mb-3">Select an exam to see its students and why any of them has no scribe.</p>
             {view === "calendar" && (
               <div className="hidden md:block">
                 <Calendar {...listProps} />
@@ -184,24 +172,18 @@ export function ScribeFirst() {
             </div>
           </section>
 
-          <div className="space-y-6">
-            {selected && (
-              <ExamDetails view={selected} state={state} onClose={closeDetails} onTryDate={tryDate} />
-            )}
-            <WhatIf
-              state={state}
-              engine={engine}
-              examId={whatIfExam}
-              onExamChange={setWhatIfExam}
-              onApprove={approve}
-            />
-          </div>
+          {selected && (
+            <ExamDetails view={selected} state={state} engine={engine} onBack={backToTimetable} onApprove={approve} />
+          )}
         </div>
 
-        <Rules
-          state={state}
-          onPackChange={(rulePackId) => setState({ ...state, settings: { ...state.settings, rulePackId } })}
-        />
+        <footer className="border-t border-line pt-4">
+          <p>Demo data. All people, schools and colleges are fictional.</p>
+          <Rules
+            state={state}
+            onPackChange={(rulePackId) => setState({ ...state, settings: { ...state.settings, rulePackId } })}
+          />
+        </footer>
       </main>
     </>
   );

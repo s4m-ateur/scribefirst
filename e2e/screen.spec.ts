@@ -28,13 +28,13 @@ test.beforeEach(async ({ page }) => {
 test("checks, proposes, and changes the timetable only after approval", async ({ page }) => {
   await expect(statusLine(page)).toHaveText(start);
   await page.getByRole("button", { name: "Check timetable" }).click();
-  await expect(page.getByRole("heading", { name: /Suggested change/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Smallest fix/ })).toBeVisible();
   await expect(statusLine(page)).toHaveText(start);
 
-  await page.getByRole("button", { name: "Approve plan 1" }).click();
+  await page.getByRole("button", { name: "Approve this change" }).click();
   await expect(statusLine(page)).toHaveText(fixed);
   await expect(statusLine(page)).toBeFocused();
-  await expect(page.getByRole("heading", { name: /Suggested change/ })).toBeHidden();
+  await expect(page.getByRole("heading", { name: /Smallest fix/ })).toBeHidden();
   for (const move of best.moves) await expect(card(page, move.examId)).toContainText("Moved from");
 
   await page.reload();
@@ -43,27 +43,53 @@ test("checks, proposes, and changes the timetable only after approval", async ({
   await expect(statusLine(page)).toHaveText(start);
 });
 
-test("shows why a student has no scribe, by keyboard", async ({ page }) => {
-  await card(page, "com-2").focus();
+test("opens on the worst exam and explains it, then follows the keyboard", async ({ page }) => {
+  const details = page.locator("#details-title");
+  await expect(details).toHaveText("Business Law");
+  await expect(page.getByText(/scribes have a school exam at this time/).first()).toBeVisible();
+
+  await card(page, "his-2").focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("heading", { name: "Business Law" })).toBeFocused();
-  await expect(page.getByText(/school exam/).first()).toBeVisible();
-  await page.getByRole("button", { name: "Close details" }).press("Enter");
-  await expect(card(page, "com-2")).toBeFocused();
+  await expect(details).toHaveText("World History");
+  await expect(details).toBeFocused();
+});
+
+test("on a phone, leads back from the details to the exam", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await card(page, "his-2").click();
+  await expect(page.locator("#details-title")).toBeFocused();
+  await page.getByRole("button", { name: "Back to timetable" }).click();
+  await expect(card(page, "his-2")).toBeFocused();
+});
+
+test("shows a different option before approval", async ({ page }) => {
+  await page.getByRole("button", { name: "Check timetable" }).click();
+  const moves = page.getByRole("region", { name: /Smallest fix/ }).getByRole("list");
+  const first = await moves.textContent();
+  await page.getByRole("button", { name: /Show another option/ }).click();
+  await expect(moves).not.toHaveText(first!);
+});
+
+test("the list view shows the same exams", async ({ page }) => {
+  const subjects = async () => (await page.locator("[data-exam]:visible").allTextContents()).sort();
+  const calendar = await subjects();
+  expect(calendar).toHaveLength(12);
+  await page.getByRole("button", { name: "Show as a list" }).click();
+  expect(await subjects()).toEqual(calendar);
 });
 
 test("What if shows the effect, refuses a broken rule, and saves on approval", async ({ page }) => {
   const effect = engine.testChange([{ examId: "com-2", toDate: "2027-02-08", toSlot: "PM" }]).plan.after;
-  await page.getByRole("combobox", { name: "Exam", exact: true }).selectOption("com-2");
-  await page.getByRole("combobox", { name: "New date" }).selectOption("2027-02-04");
-  await expect(page.getByText("This change is not possible.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Approve this change" })).toHaveCount(0);
+  const target = page.getByRole("combobox", { name: /What if/ });
+  const approve = page.getByRole("button", { name: "Approve this date" });
+  await target.selectOption("2027-02-04|AM");
+  await expect(page.getByText(/Not possible/)).toBeVisible();
+  await expect(approve).toHaveCount(0);
 
-  await page.getByRole("combobox", { name: "New date" }).selectOption("2027-02-08");
-  await page.getByRole("combobox", { name: "Session" }).selectOption("PM");
-  await expect(page.getByText(`${statusSentence(effect)}.`)).toBeVisible();
+  await target.selectOption("2027-02-08|PM");
+  await expect(page.getByRole("row", { name: /If it moves/ })).toContainText(String(effect.noScribe));
   await expect(statusLine(page)).toHaveText(start);
-  await page.getByRole("button", { name: "Approve this change" }).click();
+  await approve.click();
   await expect(statusLine(page)).toHaveText(statusSentence(effect));
 });
 
@@ -82,16 +108,15 @@ for (const [name, width, height] of [
     await page.emulateMedia({ reducedMotion: "reduce" });
     await expectNoSeriousProblems(page);
     expect(await noSidewaysScroll(page)).toBe(true);
-    await page.screenshot({ path: `.cache/shots/${name}-start.png` });
+    await page.screenshot({ path: `.cache/shots/${name}-start.png`, fullPage: true });
 
     await page.getByRole("button", { name: "Check timetable" }).click();
-    await expect(page.getByRole("heading", { name: /Suggested change/ })).toBeVisible();
-    await card(page, "com-2").click();
+    await expect(page.getByRole("heading", { name: /Smallest fix/ })).toBeVisible();
     await expectNoSeriousProblems(page);
     expect(await noSidewaysScroll(page)).toBe(true);
     await page.screenshot({ path: `.cache/shots/${name}-open.png`, fullPage: true });
 
-    await page.getByRole("button", { name: "Approve plan 1" }).click();
+    await page.getByRole("button", { name: "Approve this change" }).click();
     await expect(statusLine(page)).toHaveText(fixed);
     await expectNoSeriousProblems(page);
     await page.screenshot({ path: `.cache/shots/${name}-approved.png`, fullPage: true });

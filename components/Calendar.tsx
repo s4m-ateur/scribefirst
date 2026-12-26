@@ -21,10 +21,10 @@ function weeks(settings: Settings): string[][] {
 /** One table for each week: dates across, sessions down. */
 export function Calendar({ views, settings, selectedId, onSelect }: Props) {
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       {weeks(settings).map((week, i) => (
         <table key={week[0]} className="w-full table-fixed border-collapse bg-surface">
-          <caption className="pb-1 text-left font-bold">
+          <caption className="sr-only">
             Week {i + 1}: {formatDate(week[0])} to {formatDate(week[week.length - 1])}
           </caption>
           <thead>
@@ -44,11 +44,16 @@ export function Calendar({ views, settings, selectedId, onSelect }: Props) {
                   {SLOT_NAMES[slot]}
                 </th>
                 {week.map((date) => {
-                  const holiday = settings.holidays.includes(date);
+                  if (settings.holidays.includes(date)) {
+                    return slot === SLOTS[0] ? (
+                      <td key={date} rowSpan={SLOTS.length} className="border border-line bg-page px-2 py-1 align-top">
+                        Holiday
+                      </td>
+                    ) : null;
+                  }
                   return (
-                    <td key={date} className={`h-14 border border-line p-1 align-top ${holiday ? "bg-page" : ""}`}>
+                    <td key={date} className="h-11 border border-line p-1 align-top">
                       <div className="space-y-1">
-                        {holiday && <span className="block p-1">Holiday</span>}
                         {views
                           .filter((v) => v.exam.date === date && v.exam.slot === slot)
                           .map((v) => (
@@ -76,13 +81,15 @@ export function ExamList({ views, settings, selectedId, onSelect }: Props) {
     <ul className="space-y-4">
       {dates.map((date) => (
         <li key={date}>
-          <h3 className="mb-1 font-bold tabular-nums">{formatDate(date)}</h3>
-          {settings.holidays.includes(date) && <p>Holiday</p>}
+          <h3 className="mb-1 tabular-nums">
+            {formatDate(date)}
+            {settings.holidays.includes(date) && ", holiday"}
+          </h3>
           {SLOTS.map((slot) =>
             views
               .filter((v) => v.exam.date === date && v.exam.slot === slot)
               .map((v) => (
-                <div key={v.exam.id} className="mb-2">
+                <div key={v.exam.id} className="mb-2 grid grid-cols-[5.5rem_minmax(0,1fr)]">
                   <p>{SLOT_NAMES[slot]}</p>
                   <ExamButton view={v} selected={v.exam.id === selectedId} onSelect={onSelect} />
                 </div>
