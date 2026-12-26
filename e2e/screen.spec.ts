@@ -2,10 +2,11 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { finishByRules } from "../lib/agent/planner";
 import { applyEvent } from "../lib/agent/progress";
+import { firstRole } from "../lib/agent/reply-choice";
 import { runAgent } from "../lib/agent/run";
 import { createToolbox } from "../lib/agent/toolbox";
 import type { AgentEvent, AgentRequest } from "../lib/agent/types";
-import { createEngine } from "../lib/engine";
+import { applyMoves, createEngine } from "../lib/engine";
 import { statusSentence } from "../lib/format";
 import { createScenario } from "../lib/scenario";
 import { fakeModel, goodRun } from "../tests/fake-model";
@@ -385,4 +386,55 @@ test("the whole flow works with the keyboard alone, starting from the skip link"
   await page.keyboard.press("Enter");
   await expect(statusLine(page)).toHaveText(fixed);
   await expect(statusLine(page)).toBeFocused();
+});
+
+test("phones get a button to the plan, and the page does not scroll by itself", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const see = page.getByRole("button", { name: "See the plan" });
+  let finish = () => {};
+  const held = new Promise<void>((resolve) => (finish = resolve));
+  await page.route("**/api/agent", async (route) => {
+    const events: AgentEvent[] = [];
+    await runAgent(route.request().postDataJSON() as AgentRequest, { models: ["gemini-test"], callModel: fakeModel(goodRun).callModel, emit: (e) => events.push(e) });
+    await held;
+    await route.fulfill({ contentType: "application/x-ndjson", body: ndjson(events) });
+  });
+  await page.getByRole("button", { name: "Check timetable" }).click();
+  await expect(page.getByText("Working…")).toBeVisible();
+  await expect(see).toHaveCount(0);
+  await page.waitForTimeout(300);
+  const before = await page.evaluate(() => scrollY);
+  finish();
+  await expect(see).toBeInViewport({ ratio: 1 });
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => scrollY)).toBe(before);
+  await page.screenshot({ path: ".cache/shots/phone-plan-ready.png" });
+
+  await see.click();
+  await expect(page.locator("#proposal-title")).toBeFocused();
+  await expect(page.locator("#proposal-title")).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Approve this change" })).toBeInViewport();
+  await page.screenshot({ path: ".cache/shots/phone-plan-jump.png" });
+  await expectNoSeriousProblems(page);
+
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await expect(see).toHaveCount(0);
+});
+
+test("the reply box starts on a scribe who said yes, and their \"no\" makes the agent plan again", async ({ page }) => {
+  await page.getByRole("button", { name: "Check timetable" }).click();
+  await page.getByRole("button", { name: "Approve this change" }).click();
+  await expect(statusLine(page)).toHaveText(fixed);
+  const role = firstRole({ ...after.state, exams: applyMoves(after.state.exams, best.moves) }, after.inbox, [])!;
+  const panel = page.getByRole("region", { name: "Reply as a scribe" });
+  const choice = panel.getByRole("combobox");
+  await expect(choice).toHaveValue(`${role.scribeId}#${role.slotKey}`);
+  await panel.getByRole("button", { name: "Sorry, I can't come." }).click();
+  await panel.getByRole("button", { name: "Send reply" }).click();
+  const name = after.state.scribes.find((s) => s.id === role.scribeId)!.name;
+  const steps = page.getByRole("group", { name: "Agent steps" });
+  await expect(steps).toContainText(`Saved: ${name} is busy`);
+  await expect(steps).toContainText(/Asked \w+ about/);
+  await expect(page.locator("#proposal-title")).toBeVisible();
+  await expect(choice).toHaveValue(`${role.scribeId}#${role.slotKey}`);
 });

@@ -6,6 +6,7 @@ import { flushSync } from "react-dom";
 import { applyMoves, createEngine, type Move, type TimetableState } from "@/lib/engine";
 import { formatDate, plural, statusSentence } from "@/lib/format";
 import { allows } from "@/lib/agent/avoid";
+import { firstRole } from "@/lib/agent/reply-choice";
 import type { Recording } from "@/lib/agent/recording";
 import recordedRun from "@/lib/agent/recorded-run.json";
 import { DRAFT, getServerState, getState, setState, subscribe } from "@/lib/store";
@@ -162,8 +163,10 @@ export function ScribeFirst() {
   }
 
   const canReply = agent.events.length > 0 || agent.inbox.length > 0;
-  function goToReply() {
-    const title = document.getElementById("reply-title");
+  const plan = result?.fix.plans[0];
+  const first = useMemo(() => firstRole(state, agent.inbox, plan?.moves ?? []), [state, agent.inbox, plan]);
+  function jumpTo(id: string) {
+    const title = document.getElementById(id);
     title?.focus({ preventScroll: true });
     title?.scrollIntoView({ block: "start" });
   }
@@ -209,11 +212,18 @@ export function ScribeFirst() {
               </Button>
               {/* Shown from the start of a run, so that nothing moves when it ends. */}
               {(agent.running || canReply) && (
-                <Button onClick={goToReply} disabled={agent.running}>
+                <Button onClick={() => jumpTo("reply-title")} disabled={agent.running}>
                   Reply as a scribe
                 </Button>
               )}
               {(state !== DRAFT || agent.running || agent.events.length > 0) && <Button onClick={reset}>Reset demo</Button>}
+              {plan && (
+                <span className="md:hidden">
+                  <Button primary onClick={() => jumpTo("proposal-title")}>
+                    See the plan
+                  </Button>
+                </span>
+              )}
             </div>
           </section>
           {(agent.running || agent.events.length > 0) && (
@@ -244,6 +254,7 @@ export function ScribeFirst() {
           <ReplyAsScribe
             state={state}
             coverage={coverage}
+            first={first}
             inbox={agent.inbox}
             disabled={agent.running}
             onReply={reply}

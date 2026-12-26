@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { Role } from "@/lib/agent/reply-choice";
 import type { InboxMessage } from "@/lib/agent/types";
 import type { Coverage, Slot, SlotKey, TimetableState } from "@/lib/engine";
 import { formatWhen } from "@/lib/format";
@@ -17,12 +18,15 @@ const MAX_REPLY = 300;
 export function ReplyAsScribe({
   state,
   coverage,
+  first,
   inbox,
   disabled,
   onReply,
 }: {
   state: TimetableState;
   coverage: Coverage;
+  /** Who to start on, until the visitor picks somebody. */
+  first: Role | null;
   inbox: InboxMessage[];
   disabled: boolean;
   onReply: (scribeId: string, slotKey: SlotKey, text: string) => void;
@@ -34,11 +38,12 @@ export function ReplyAsScribe({
 
   const threads = [...new Set(inbox.map((m) => `${m.scribeId}#${m.slotKey}`))];
   const messagesOf = (id: string) => inbox.filter((m) => `${m.scribeId}#${m.slotKey}` === id);
-  // A question that still needs an answer from the visitor comes first.
-  const open = threads.find((id) => messagesOf(id).at(-1)?.from === "coordinator");
   const covering = coverage.sittings.filter((s) => s.label === "Covered" && !threads.includes(`${s.scribeId}#${s.slotKey}`));
-  const options = [...threads, ...covering.map((s) => `${s.scribeId}#${s.slotKey}`)];
-  const chosen = picked && options.includes(picked) ? picked : (open ?? options[0]);
+  const known = [...threads, ...covering.map((s) => `${s.scribeId}#${s.slotKey}`)];
+  const start = first && `${first.scribeId}#${first.slotKey}`;
+  const notAsked = start && !known.includes(start) ? start : null;
+  const options = notAsked ? [...known, notAsked] : known;
+  const chosen = picked && options.includes(picked) ? picked : (start ?? options[0]);
   if (!chosen) return null;
 
   const [scribeId, slotKey] = chosen.split("#") as [string, SlotKey];
@@ -72,6 +77,13 @@ export function ReplyAsScribe({
                   })}
                 </optgroup>
               )}
+              {notAsked && (
+                <optgroup label="Not asked yet">
+                  <option value={notAsked}>
+                    {nameOf(first!.scribeId)}, {when(first!.slotKey)}
+                  </option>
+                </optgroup>
+              )}
               <optgroup label="Already covering an exam">
                 {covering.map((s) => (
                   <option key={s.id} value={`${s.scribeId}#${s.slotKey}`}>
@@ -99,6 +111,7 @@ export function ReplyAsScribe({
           onSubmit={(e) => {
             e.preventDefault();
             if (!text.trim() || disabled) return;
+            setPicked(chosen); // Stay with this scribe, so that the conversation stays in view.
             onReply(scribeId, slotKey, text.trim());
             setText("");
           }}

@@ -37,7 +37,7 @@ export function Proposal({
     const { noScribe, waiting } = fix.before;
     return (
       <section aria-labelledby="proposal-title" className={box}>
-        <h2 id="proposal-title" className="text-2xl font-bold">
+        <h2 id="proposal-title" tabIndex={-1} className="scroll-mt-6 text-2xl font-bold">
           {noScribe > 0 ? "No helpful change found" : "No exam needs to move"}
         </h2>
         <p className="mt-1">
@@ -61,7 +61,7 @@ export function Proposal({
     <section aria-labelledby="proposal-title" className={box}>
       <div className="grid gap-x-12 gap-y-5 lg:grid-cols-2">
         <div>
-          <h2 id="proposal-title" className="text-2xl font-bold">
+          <h2 id="proposal-title" tabIndex={-1} className="scroll-mt-6 text-2xl font-bold">
             {by === "ai" || by === "recorded" ? "The agent suggests" : "Smallest fix"}: move {plural(plan.moves.length, "exam", "exams")}
           </h2>
           <ul className="mt-3 space-y-3">

@@ -3,6 +3,7 @@ import { finishByRules } from "../lib/agent/planner";
 import { applyEvent, type Progress } from "../lib/agent/progress";
 import recordedRun from "../lib/agent/recorded-run.json";
 import type { Recording } from "../lib/agent/recording";
+import { firstRole } from "../lib/agent/reply-choice";
 import { soundsUnsure } from "../lib/agent/replies";
 import { runAgent, withoutGivingUp } from "../lib/agent/run";
 import { createToolbox } from "../lib/agent/toolbox";
@@ -174,6 +175,31 @@ describe("a visitor who plays a scribe", () => {
     for (const s of changed) expect(s).toEqual(draft.scribes.find((x) => x.id === s.id));
     expect(end.state.exams).toEqual(draft.exams);
     expect(events.filter((e) => e.type === "proposal").length).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("who the visitor plays first", () => {
+  const { inbox, state } = first.end;
+
+  it.each([["before approval", state, plan.moves], ["after approval", approved, []]] as const)(
+    "a scribe who said yes and is needed, and their no makes the agent ask again: %s",
+    (_, now, moves) => {
+      const role = firstRole(now, inbox, [...moves])!;
+      expect(now.scribes.find((s) => s.id === role.scribeId)!.availability[role.slotKey]).toMatchObject({ status: "free", source: "reply" });
+      expect(inbox.some((m) => m.scribeId === role.scribeId && m.slotKey === role.slotKey)).toBe(true);
+      const no = typed(role.scribeId, role.slotKey, "Sorry, I can't come.");
+      const { events, end } = rules({ trigger: "scribe_dropped_out", state: now, inbox: [...inbox, no] });
+      expect(statusOf(end, role.scribeId, role.slotKey)).toBe("busy");
+      expect(events.some((e) => e.type === "message_sent")).toBe(true);
+    },
+  );
+
+  it("someone still waiting when nobody has said yes, first of all somebody who was asked", () => {
+    const waiting = createEngine(draft).coverage().sittings.filter((s) => s.label === "Waiting for reply");
+    expect(waiting).toContainEqual(expect.objectContaining(firstRole(draft, [], [])!));
+    const last = waiting.at(-1)!;
+    const asked = [typed(last.scribeId!, last.slotKey, "Maybe after 2?")];
+    expect(firstRole(draft, asked, [])).toEqual({ scribeId: last.scribeId, slotKey: last.slotKey });
   });
 });
 
