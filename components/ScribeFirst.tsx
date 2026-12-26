@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { applyMoves, createEngine, type Move, type TimetableState } from "@/lib/engine";
@@ -206,8 +207,13 @@ export function ScribeFirst() {
               <Button primary={!result} onClick={runCheck} disabled={agent.running} aria-busy={agent.running}>
                 {agent.running ? "Checking…" : "Check timetable"}
               </Button>
-              {canReply && !agent.running && <Button onClick={goToReply}>Reply as a scribe</Button>}
-              {(state !== DRAFT || agent.events.length > 0) && <Button onClick={reset}>Reset demo</Button>}
+              {/* Shown from the start of a run, so that nothing moves when it ends. */}
+              {(agent.running || canReply) && (
+                <Button onClick={goToReply} disabled={agent.running}>
+                  Reply as a scribe
+                </Button>
+              )}
+              {(state !== DRAFT || agent.running || agent.events.length > 0) && <Button onClick={reset}>Reset demo</Button>}
             </div>
           </section>
           {(agent.running || agent.events.length > 0) && (
@@ -273,13 +279,14 @@ export function ScribeFirst() {
 
         <footer className="border-t border-line pt-4">
           <p>Demo data. All people, schools and colleges are fictional.</p>
-          <button
-            type="button"
-            onClick={playRecording}
-            className="min-h-11 text-action underline underline-offset-4"
-          >
-            Play a recorded run (resets the demo)
-          </button>
+          <div className="flex flex-wrap gap-x-6">
+            <button type="button" onClick={playRecording} className="min-h-11 text-left text-action underline underline-offset-4">
+              Play a recorded run (resets the demo)
+            </button>
+            <Link href="/results" className="inline-flex min-h-11 items-center text-action underline underline-offset-4">
+              See the benchmark
+            </Link>
+          </div>
           <Rules
             state={state}
             onPackChange={(rulePackId) => {

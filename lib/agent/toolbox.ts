@@ -371,12 +371,15 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
       }
 
       budget--;
+      const when = `${formatDate(args.date)}, ${SLOT_TIMES[args.slot]}`;
+      const text = messageText(args.text, scribe.name, when, sent > 0);
+      const repeated = thread.some((m) => m.from === "coordinator" && m.text === text);
       const message = receive({
         id: `m${nextId++}`,
         scribeId: scribe.id,
         slotKey: key,
         from: "coordinator",
-        text: messageText(args.text, scribe.name, `${formatDate(args.date)}, ${SLOT_TIMES[args.slot]}`, sent > 0),
+        text: repeated ? messageText("", scribe.name, when, true) : text,
         read: true,
       });
       emit({ type: "message_sent", message });
@@ -461,7 +464,9 @@ export function createToolbox(request: AgentRequest, emit: Emit): Toolbox {
           // The next facts, so that the agent needs no extra step to ask for them.
           ...(rest.length > 0
             ? { alsoSave: rest }
-            : { countsNow: short(engine.coverage().counts), bestPlan: usablePlans().slice(0, 1).map(planData)[0] ?? null, askThese: askThese(), messagesLeft: budget }),
+            : planner === "rules"
+              ? {} // The rules look this up once, after the last save. A search takes about a second.
+              : { countsNow: short(engine.coverage().counts), bestPlan: usablePlans().slice(0, 1).map(planData)[0] ?? null, askThese: askThese(), messagesLeft: budget }),
         },
       };
     },

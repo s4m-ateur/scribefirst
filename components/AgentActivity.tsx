@@ -83,7 +83,7 @@ export function AgentActivity({
         tabIndex={0}
         role="group"
         aria-label="Agent steps"
-        className="mt-2 h-52 overflow-y-auto border-t border-line px-4 py-2 lg:h-64"
+        className="mt-2 h-40 overflow-y-auto border-t border-line px-4 py-2 lg:h-64"
       >
         <ol className="space-y-3">
           {steps.map((step) => (
@@ -98,7 +98,7 @@ export function AgentActivity({
               ))}
               {step.tool && (
                 <details>
-                  <summary className="min-h-6 cursor-pointer text-action">Tool: {step.tool}</summary>
+                  <summary className="-my-2 min-h-11 cursor-pointer py-2.5 text-action">Tool: {step.tool}</summary>
                   <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words bg-page p-2 font-sans" tabIndex={0}>
                     {JSON.stringify(step.data, null, 1)}
                   </pre>

@@ -315,3 +315,74 @@ for (const [name, width, height] of [
     await page.screenshot({ path: `.cache/shots/${name}-approved.png`, fullPage: true });
   });
 }
+
+test("a button near the top jumps to the reply box after a check, by mouse and keyboard", async ({ page }) => {
+  for (const [width, height] of [[1366, 768], [360, 740]]) {
+    await page.setViewportSize({ width, height });
+    const jump = page.getByRole("button", { name: "Reply as a scribe" });
+    await expect(jump).toHaveCount(0);
+    await page.getByRole("button", { name: "Check timetable" }).click();
+    await page.evaluate(() => scrollTo(0, 0));
+    await expect(jump).toBeEnabled();
+    await expect(jump).toBeInViewport();
+    await jump.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#reply-title")).toBeFocused();
+    await expect(page.locator("#reply-title")).toBeInViewport();
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("combobox", { name: "You are" })).toBeFocused();
+    await page.getByRole("button", { name: "Reset demo" }).click();
+  }
+});
+
+/** Controls smaller than 44px, and text smaller than 16px. */
+const tooSmall = (page: Page) =>
+  page.evaluate(() => {
+    const seen = (e: Element) => e.checkVisibility() && !e.closest(".sr-only") && e.getBoundingClientRect().width > 1;
+    const controls = [...document.querySelectorAll("button, a, select, textarea, summary")].filter(seen);
+    const texts = [...document.querySelectorAll("body *")].filter(
+      (e) => seen(e) && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim()),
+    );
+    const name = (e: Element) => `${e.tagName} ${e.textContent!.trim().slice(0, 40)}`;
+    return [
+      ...controls.filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => `short: ${name(e)}`),
+      ...texts.filter((e) => parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => `small text: ${name(e)}`),
+    ];
+  });
+
+// 640px is what a 1280px laptop shows at 200% zoom.
+for (const [name, width, height] of [["phone", 360, 740], ["200% zoom", 640, 384], ["laptop", 1280, 768]] as const) {
+  test(`touch targets, text size and width are right everywhere: ${name}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.getByRole("button", { name: "Check timetable" }).click();
+    await expect(page.locator("#proposal-title")).toBeVisible();
+    await page.getByRole("button", { name: "Reject with a reason" }).click();
+    await page.getByText("Rules used").click();
+    expect(await tooSmall(page)).toEqual([]);
+    expect(await noSidewaysScroll(page)).toBe(true);
+    await expectNoSeriousProblems(page);
+
+    await page.goto("/results");
+    await expect(page.getByRole("row")).toHaveCount(4 + 51);
+    expect(await tooSmall(page)).toEqual([]);
+    expect(await noSidewaysScroll(page)).toBe(true);
+    await expectNoSeriousProblems(page);
+    await page.screenshot({ path: `.cache/shots/results-${width}.png` });
+  });
+}
+
+test("the whole flow works with the keyboard alone, starting from the skip link", async ({ page }) => {
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skip to the timetable" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Check timetable" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  const approve = page.getByRole("button", { name: "Approve this change" });
+  await expect(approve).toBeVisible();
+  for (let i = 0; i < 40 && !(await approve.evaluate((e) => e === document.activeElement)); i++) await page.keyboard.press("Tab");
+  await expect(approve).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(statusLine(page)).toHaveText(fixed);
+  await expect(statusLine(page)).toBeFocused();
+});

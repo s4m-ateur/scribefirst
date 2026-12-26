@@ -6,10 +6,10 @@ export function Button({ primary = false, ...props }: ComponentProps<"button"> &
     <button
       type="button"
       {...props}
-      className={`min-h-11 rounded-md border px-4 py-2 font-bold disabled:cursor-default ${
+      className={`min-h-11 rounded-md border px-3 py-2 font-bold disabled:cursor-default sm:px-4 ${
         primary
           ? "border-action bg-action text-white hover:bg-ink"
-          : "border-ink bg-surface text-ink hover:border-action hover:text-action"
+          : "border-ink bg-surface text-ink hover:border-action hover:text-action disabled:border-line disabled:text-ink/70"
       }`}
     />
   );

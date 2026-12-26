@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { BENCHMARK_SEEDS, createBenchmarkCase, runBenchmarkCase } from "../lib/benchmark";
+import results from "../lib/benchmark-results.json";
+import { BENCHMARK_SEEDS, createBenchmarkCase, runBenchmarkCase, summarise, type BenchmarkRow } from "../lib/benchmark";
 import { daysBetween, isSunday, validateState } from "../lib/engine";
 
 // The generator is checked with seeds outside 1 to 50, so that its results were not seen while it was written.
@@ -32,5 +33,20 @@ describe("the benchmark's generator", () => {
     expect(best[1].noScribe).toBeLessThanOrEqual(best[0].noScribe);
     expect(best[2].noScribe).toBeLessThanOrEqual(best[1].noScribe);
     expect(new Set(best.map((c) => c.total)).size).toBe(1);
+  });
+});
+
+describe("the saved results", () => {
+  const rows = results as unknown as BenchmarkRow[];
+
+  it("hold every seed once, in order", () => {
+    expect(rows.map((r) => r.seed)).toEqual(BENCHMARK_SEEDS);
+    const s = summarise(rows);
+    expect(s.noShortage + s.fixed + s.reduced + s.notHelped).toBe(50);
+  });
+
+  // The hard cases and some easy ones. `npm run bench` checks all 50 again.
+  it.each([1, 10, 18, 28, 43, 44, 50])("match a new run: seed %i", (seed) => {
+    expect(runBenchmarkCase(seed)).toEqual(rows[seed - 1]);
   });
 });
