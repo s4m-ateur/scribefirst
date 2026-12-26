@@ -121,6 +121,20 @@ export function createEngine(state: TimetableState): Engine {
 
   const currentSlots = groupBySlot(state.exams);
 
+  /**
+   * The possible matching may give a waiting student a scribe who now covers
+   * someone else, and that someone else a new scribe, and so on. The last scribe
+   * in that chain is the one nobody has heard from. Every chain ends at a
+   * different scribe, so no scribe is named twice in a slot.
+   */
+  function scribeWaitedFor(slot: SlotResult, sitting: number): number {
+    let scribe = slot.possible.rightOf[sitting];
+    while (scribe !== -1 && slot.confirmed.leftOf[scribe] !== -1) {
+      scribe = slot.possible.rightOf[slot.confirmed.leftOf[scribe]];
+    }
+    return scribe;
+  }
+
   function coverage(moves: Move[] = []): Coverage {
     const sittings: SittingResult[] = [];
     const counts: Counts = { total, confirmed: 0, possible: 0, covered: 0, waiting: 0, noScribe: 0 };
@@ -131,13 +145,13 @@ export function createEngine(state: TimetableState): Engine {
       counts.confirmed += slot.confirmed.size;
       counts.possible += slot.possible.size;
       slot.sittings.forEach((sitting, i) => {
-        const confirmedScribe = slot.confirmed.rightOf[i];
-        const possibleScribe = slot.possible.rightOf[i];
-        const scribe = confirmedScribe !== -1 ? confirmedScribe : possibleScribe;
+        const covered = slot.confirmed.rightOf[i] !== -1;
+        const possible = slot.possible.rightOf[i] !== -1;
+        const scribe = covered ? slot.confirmed.rightOf[i] : scribeWaitedFor(slot, i);
         sittings.push({
           ...sitting,
           slotKey: key,
-          label: confirmedScribe !== -1 ? "Covered" : possibleScribe !== -1 ? "Waiting for reply" : "No scribe",
+          label: covered ? "Covered" : possible ? "Waiting for reply" : "No scribe",
           scribeId: scribe === -1 ? null : state.scribes[scribe].id,
         });
       });

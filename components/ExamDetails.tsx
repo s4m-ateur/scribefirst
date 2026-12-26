@@ -94,13 +94,11 @@ export function ExamDetails({
   view,
   state,
   engine,
-  onBack,
   onApprove,
 }: {
   view: ExamView;
   state: TimetableState;
   engine: Engine;
-  onBack: () => void;
   onApprove: (moves: Move[]) => void;
 }) {
   const { exam, sittings } = view;
@@ -154,9 +152,6 @@ export function ExamDetails({
       ) : (
         <WhatIf key={exam.id} examId={exam.id} state={state} engine={engine} onApprove={onApprove} />
       )}
-      <div className="mt-4 xl:hidden">
-        <Button onClick={onBack}>Back to timetable</Button>
-      </div>
     </section>
   );
 }

@@ -5,18 +5,44 @@ import { flushSync } from "react-dom";
 import { applyMoves, createEngine, type Move, type TimetableState } from "@/lib/engine";
 import { plural, statusSentence } from "@/lib/format";
 import { DRAFT, getServerState, getState, setState, subscribe } from "@/lib/store";
+import { AgentActivity } from "./AgentActivity";
 import { Calendar, ExamList } from "./Calendar";
 import { countOf, type ExamView } from "./ExamButton";
 import { ExamDetails } from "./ExamDetails";
 import { Proposal, type CheckResult } from "./Proposal";
 import { Rules } from "./Rules";
 import { Button } from "./ui";
+import { useAgent, type RunEnd } from "./useAgent";
 
 /** Shows exam cards travelling to their new place, unless the user prefers less motion. */
 function withMotion(update: () => void) {
   const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (still || !document.startViewTransition) update();
   else document.startViewTransition(() => flushSync(update));
+}
+
+function useMedia(query: string, onServer: boolean): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      const media = window.matchMedia(query);
+      media.addEventListener("change", listener);
+      return () => media.removeEventListener("change", listener);
+    },
+    () => window.matchMedia(query).matches,
+    () => onServer,
+  );
+}
+
+/** The agent's plan first, then the other plans that the checker found. */
+function toResult(state: TimetableState, agentMoves: Move[] | null): CheckResult {
+  const engine = createEngine(state);
+  const fix = engine.findSmallestFix();
+  const options = Array.from({ length: state.settings.maxMoves + 1 }, (_, k) => engine.bestWithMoves(k));
+  const tested = agentMoves && engine.testChange(agentMoves);
+  if (!tested || tested.violations.length > 0) return { fix, options, byAgent: false };
+  const key = (moves: Move[]) => moves.map((m) => `${m.examId}${m.toDate}${m.toSlot}`).sort().join();
+  const others = fix.plans.filter((p) => key(p.moves) !== key(agentMoves));
+  return { fix: { ...fix, plans: [tested.plan, ...others].slice(0, 3) }, options, byAgent: true };
 }
 
 export function ScribeFirst() {
@@ -26,7 +52,6 @@ export function ScribeFirst() {
 
   const [view, setView] = useState<"calendar" | "list">("calendar");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
   const [check, setCheck] = useState<{ state: TimetableState; result: CheckResult } | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const statusHeading = useRef<HTMLHeadingElement>(null);
@@ -53,22 +78,29 @@ export function ScribeFirst() {
         countOf(b, "Waiting for reply") - countOf(a, "Waiting for reply"),
     )[0];
 
+  const agent = useAgent((end: RunEnd) => {
+    const latest = getState();
+    const next = toResult(latest, end.kind === "proposal" ? end.moves : null);
+    setCheck({ state: latest, result: next });
+    const best = next.fix.plans[0];
+    const intro = end.kind === "proposal" ? "The agent has a plan." : end.text;
+    setAnnouncement(
+      best
+        ? `${intro} Moving ${plural(best.moves.length, "exam", "exams")} changes sittings with no scribe from ${best.before.noScribe} to ${best.after.noScribe}.`
+        : intro,
+    );
+  });
+
   function runCheck() {
-    setChecking(true);
-    setAnnouncement("Checking the timetable.");
-    // Let the browser show the busy state before the search starts.
-    setTimeout(() => {
-      const fix = engine.findSmallestFix();
-      const options = Array.from({ length: state.settings.maxMoves + 1 }, (_, k) => engine.bestWithMoves(k));
-      setCheck({ state, result: { fix, options } });
-      setChecking(false);
-      const best = fix.plans[0];
-      setAnnouncement(
-        best
-          ? `Check finished. Moving ${plural(best.moves.length, "exam", "exams")} changes sittings with no scribe from ${best.before.noScribe} to ${best.after.noScribe}.`
-          : "Check finished. No helpful change found.",
-      );
-    }, 50);
+    setCheck(null);
+    setAnnouncement("The agent is checking the timetable.");
+    void agent.run("check_timetable");
+  }
+
+  function reject(moves: Move[], reason: string) {
+    setCheck(null);
+    setAnnouncement("Sent your reason. The agent is planning again.");
+    agent.reject(moves, reason);
   }
 
   function approve(moves: Move[]) {
@@ -78,6 +110,7 @@ export function ScribeFirst() {
       setAnnouncement(`Not saved. ${violations[0].message}`);
       return;
     }
+    agent.stop();
     withMotion(() => {
       setSelectedId(selected?.exam.id ?? null);
       setState({ ...state, exams: applyMoves(state.exams, moves) });
@@ -87,6 +120,7 @@ export function ScribeFirst() {
   }
 
   function reset() {
+    agent.clear();
     withMotion(() => {
       setState(DRAFT);
       setCheck(null);
@@ -101,10 +135,13 @@ export function ScribeFirst() {
     document.getElementById("details-title")?.focus();
   }
 
-  function backToTimetable() {
-    const cards = document.querySelectorAll<HTMLElement>(`[data-exam="${selected?.exam.id}"]`);
-    [...cards].find((card) => card.offsetParent !== null)?.focus();
-  }
+  // Wide screens show the details beside the timetable. Smaller ones show them under the selected week or exam.
+  const wide = useMedia("(min-width: 1280px)", true);
+  const phone = useMedia("(max-width: 767px)", false);
+  const asList = phone || view === "list";
+  const details = selected && (
+    <ExamDetails view={selected} state={state} engine={engine} onApprove={approve} />
+  );
 
   const listProps = { views, settings: state.settings, selectedId: selected?.exam.id ?? null, onSelect: select };
 
@@ -124,28 +161,43 @@ export function ScribeFirst() {
       </header>
 
       <main id="main" tabIndex={-1} className="mx-auto max-w-[84rem] space-y-8 px-4 py-8 md:px-6">
-        <section aria-labelledby="status-title">
-          <h2 id="status-title" ref={statusHeading} tabIndex={-1} className="text-3xl font-bold tabular-nums md:text-4xl">
-            {statusSentence(coverage.counts)}
-          </h2>
-          <p className="mt-2 max-w-[42rem] text-lg">
-            A sitting is one student taking one exam. A scribe writes down the student&apos;s answers. These scribes are
-            school students, so they cannot come when their own school has exams.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Button primary={!result} onClick={runCheck} disabled={checking} aria-busy={checking}>
-              {checking ? "Checking…" : "Check timetable"}
-            </Button>
-            {state !== DRAFT && <Button onClick={reset}>Reset demo</Button>}
-          </div>
-        </section>
+        <div className="grid items-start gap-6 lg:grid-cols-2">
+          <section aria-labelledby="status-title">
+            <h2 id="status-title" ref={statusHeading} tabIndex={-1} className="text-3xl font-bold tabular-nums md:text-4xl">
+              {statusSentence(coverage.counts)}
+            </h2>
+            <p className="mt-2 max-w-[42rem] text-lg">
+              A sitting is one student taking one exam. A scribe writes down the student&apos;s answers. These scribes are
+              school students, so they cannot come when their own school has exams.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button primary={!result} onClick={runCheck} disabled={agent.running} aria-busy={agent.running}>
+                {agent.running ? "Checking…" : "Check timetable"}
+              </Button>
+              {(state !== DRAFT || agent.events.length > 0) && <Button onClick={reset}>Reset demo</Button>}
+            </div>
+          </section>
+          {(agent.running || agent.events.length > 0) && (
+            <AgentActivity
+              events={agent.events}
+              running={agent.running}
+              nameOf={(id) => state.scribes.find((x) => x.id === id)?.name ?? id}
+            />
+          )}
+        </div>
 
         <p role="status" className="sr-only">
           {announcement}
         </p>
 
         {result && (
-          <Proposal key={JSON.stringify(result.fix.plans[0]?.moves)} state={state} result={result} onApprove={approve} />
+          <Proposal
+            key={JSON.stringify(result.fix.plans[0]?.moves)}
+            state={state}
+            result={result}
+            onApprove={approve}
+            onReject={reject}
+          />
         )}
 
         <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
@@ -164,24 +216,25 @@ export function ScribeFirst() {
             </div>
             {view === "calendar" && (
               <div className="hidden md:block">
-                <Calendar {...listProps} />
+                <Calendar {...listProps} details={!wide && !asList ? details : null} />
               </div>
             )}
             <div className={view === "calendar" ? "md:hidden" : ""}>
-              <ExamList {...listProps} />
+              <ExamList {...listProps} details={!wide && asList ? details : null} />
             </div>
           </section>
 
-          {selected && (
-            <ExamDetails view={selected} state={state} engine={engine} onBack={backToTimetable} onApprove={approve} />
-          )}
+          {wide && <div className="sticky top-4 max-h-[calc(100vh-2rem)] overflow-y-auto">{details}</div>}
         </div>
 
         <footer className="border-t border-line pt-4">
           <p>Demo data. All people, schools and colleges are fictional.</p>
           <Rules
             state={state}
-            onPackChange={(rulePackId) => setState({ ...state, settings: { ...state.settings, rulePackId } })}
+            onPackChange={(rulePackId) => {
+              agent.stop();
+              setState({ ...state, settings: { ...state.settings, rulePackId } });
+            }}
           />
         </footer>
       </main>

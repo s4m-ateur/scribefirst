@@ -10,9 +10,11 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "agent": "tsx --env-file=.env.local scripts/agent-run.mts",
     "counts": "tsx scripts/counts.ts"
   },
   "dependencies": {
+    "@google/genai": "^3.12.0",
     "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",

@@ -12,13 +12,17 @@ export interface ExamView {
 
 export const countOf = (view: ExamView, label: SittingLabel) => view.sittings.filter((s) => s.label === label).length;
 
-/** Only the most serious status. The exam's details have the rest. */
+/** Every problem with its count, so that the cards add up to the summary. */
 function CardStatus({ view }: { view: ExamView }) {
-  for (const label of ["No scribe", "Waiting for reply"] as const) {
-    const count = countOf(view, label);
-    if (count > 0) return <Status label={label} count={count} />;
-  }
-  return <Status label="Covered" />;
+  const problems = (["No scribe", "Waiting for reply"] as const).filter((label) => countOf(view, label) > 0);
+  if (problems.length === 0) return <Status label="Covered" />;
+  return (
+    <span className="flex flex-col items-start gap-0.5">
+      {problems.map((label) => (
+        <Status key={label} label={label} count={countOf(view, label)} />
+      ))}
+    </span>
+  );
 }
 
 export function ExamButton({

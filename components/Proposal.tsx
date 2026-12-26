@@ -7,6 +7,8 @@ export interface CheckResult {
   fix: FixResult;
   /** The best timetable with 0, up to 1 and up to 2 moves. */
   options: Plan[];
+  /** True when the first plan was proposed by the AI agent. */
+  byAgent: boolean;
 }
 
 const namesOf = (state: TimetableState, ids: string[]) =>
@@ -16,12 +18,16 @@ export function Proposal({
   state,
   result,
   onApprove,
+  onReject,
 }: {
   state: TimetableState;
   result: CheckResult;
   onApprove: (moves: Move[]) => void;
+  onReject: (moves: Move[], reason: string) => void;
 }) {
   const [index, setIndex] = useState(0);
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
   const { fix, options } = result;
   const plan = fix.plans[index];
   const box = "rounded-md border-2 border-action bg-surface p-4 md:p-6";
@@ -53,7 +59,7 @@ export function Proposal({
       <div className="grid gap-x-12 gap-y-5 lg:grid-cols-2">
         <div>
           <h2 id="proposal-title" className="text-2xl font-bold">
-            Smallest fix: move {plural(plan.moves.length, "exam", "exams")}
+            {result.byAgent && index === 0 ? "The agent suggests" : "Smallest fix"}: move {plural(plan.moves.length, "exam", "exams")}
           </h2>
           <ul className="mt-3 space-y-3">
             {plan.moves.map((move) => {
@@ -94,8 +100,36 @@ export function Proposal({
             Show another option ({index + 1} of {fix.plans.length})
           </Button>
         )}
-        <p>Worked out by plain code, not AI.</p>
+        {!rejecting && <Button onClick={() => setRejecting(true)}>Reject with a reason</Button>}
+        <p>
+          {result.byAgent && index === 0 ? "Planned by the AI agent. Counts checked by plain code." : "Worked out by plain code, not AI."}
+        </p>
       </div>
+      {rejecting && (
+        <form
+          className="mt-4 max-w-xl"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (reason.trim()) onReject(plan.moves, reason.trim());
+          }}
+        >
+          <label className="block font-bold">
+            Why does this not work?
+            <input
+              autoFocus
+              required
+              maxLength={200}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              className="mt-1 block min-h-11 w-full rounded-md border border-ink bg-surface px-2 font-normal"
+            />
+          </label>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button type="submit">Send to the agent</Button>
+            <Button onClick={() => setRejecting(false)}>Cancel</Button>
+          </div>
+        </form>
+      )}
     </section>
   );
 }

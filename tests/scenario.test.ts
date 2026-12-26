@@ -24,6 +24,11 @@ describe("demo scenario", () => {
     expect(state.schools).toHaveLength(4);
   });
 
+  it("gives every person a unique display name", () => {
+    const names = [...state.scribes, ...state.candidates].map((p) => p.name);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
   it("starts from a timetable that already follows the hard rules", () => {
     for (const exam of state.exams) {
       expect(isSunday(exam.date)).toBe(false);

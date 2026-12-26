@@ -1,8 +1,11 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { runAgent } from "../lib/agent/run";
+import type { AgentEvent, AgentRequest } from "../lib/agent/types";
 import { createEngine } from "../lib/engine";
 import { statusSentence } from "../lib/format";
 import { createScenario } from "../lib/scenario";
+import { fakeModel, goodRun } from "../tests/fake-model";
 
 const engine = createEngine(createScenario());
 const best = engine.findSmallestFix().plans[0];
@@ -21,7 +24,29 @@ async function expectNoSeriousProblems(page: Page) {
 const noSidewaysScroll = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
 
+const ndjson = (events: AgentEvent[]) => events.map((e) => JSON.stringify(e)).join("\n") + "\n";
+
+/** Answers with a real agent run driven by a scripted model, so that tests use no quota. */
+async function withAgent(page: Page) {
+  const requests: AgentRequest[] = [];
+  await page.route("**/api/agent", async (route) => {
+    const request = route.request().postDataJSON() as AgentRequest;
+    requests.push(request);
+    const events: AgentEvent[] = [];
+    await runAgent(request, { models: ["gemini-test"], callModel: fakeModel(goodRun).callModel, emit: (e) => events.push(e) });
+    await route.fulfill({ contentType: "application/x-ndjson", body: ndjson(events) });
+  });
+  return requests;
+}
+
 test.beforeEach(async ({ page }) => {
+  // By default the AI is down, which also checks that the plain-code check still works.
+  await page.route("**/api/agent", (route) =>
+    route.fulfill({
+      status: 503,
+      body: ndjson([{ type: "error", code: "ai_unavailable", text: "The AI is unavailable right now." }, { type: "done" }]),
+    }),
+  );
   await page.goto("/");
 });
 
@@ -54,12 +79,97 @@ test("opens on the worst exam and explains it, then follows the keyboard", async
   await expect(details).toBeFocused();
 });
 
-test("on a phone, leads back from the details to the exam", async ({ page }) => {
+const boxOf = async (page: Page, selector: string) => (await page.locator(selector).boundingBox())!;
+
+test("wide laptops keep the details in view beside the timetable, even for the last week", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await card(page, "csc-3").click();
+  await expect(page.locator("#details-title")).toHaveText("Discrete Mathematics");
+  await expect(page.locator("#details-title")).toBeInViewport();
+  const [details, exam] = [await boxOf(page, "#details-title"), await boxOf(page, '[data-exam="csc-3"]:visible')];
+  expect(details.x).toBeGreaterThan(exam.x + exam.width);
+});
+
+test("narrower laptops show the details directly under the selected week", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 720 });
+  for (const [examId, weekIndex] of [["his-1", 0], ["his-2", 1]] as const) {
+    await card(page, examId).click();
+    await expect(page.locator("#details-title")).toBeInViewport();
+    const details = await boxOf(page, "#details-title");
+    const tables = await page.locator("table:has([data-exam])").all();
+    const [week, next] = [await tables[weekIndex].boundingBox(), await tables[weekIndex + 1].boundingBox()];
+    expect(details.y).toBeGreaterThan(week!.y + week!.height);
+    expect(details.y - (week!.y + week!.height)).toBeLessThan(60);
+    expect(details.y).toBeLessThan(next!.y);
+  }
+});
+
+test("phones show the details directly under the selected exam", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await card(page, "his-2").click();
   await expect(page.locator("#details-title")).toBeFocused();
-  await page.getByRole("button", { name: "Back to timetable" }).click();
-  await expect(card(page, "his-2")).toBeFocused();
+  const [details, exam] = [await boxOf(page, "#details-title"), await boxOf(page, '[data-exam="his-2"]:visible')];
+  expect(details.y - (exam.y + exam.height)).toBeLessThan(60);
+});
+
+test("cards show every problem, and add up to the summary table", async ({ page }) => {
+  await expect(card(page, "his-2")).toContainText("2 no scribe");
+  await expect(card(page, "his-2")).toContainText("3 waiting");
+  await page.getByRole("button", { name: "Check timetable" }).click();
+  const texts = await page.locator("[data-exam]:visible").allInnerTexts();
+  const total = (word: string) =>
+    texts.reduce((sum, text) => sum + Number(text.match(new RegExp(`(\\d+) ${word}`))?.[1] ?? 0), 0);
+  const now = page.getByRole("region", { name: /Smallest fix/ }).getByRole("row", { name: /^Now/ }).getByRole("cell");
+  await expect(now.nth(0)).toHaveText(String(total("no scribe")));
+  await expect(now.nth(1)).toHaveText(String(total("waiting")));
+});
+
+test("a scribe who covers one student is not also named for another", async ({ page }) => {
+  await card(page, "his-2").click();
+  const students = await page.getByRole("region", { name: "World History" }).getByRole("listitem").allInnerTexts();
+  const names = students.map((text) => text.match(/(?:with|if) (\w+)/)![1]);
+  expect(names.length).toBe(4);
+  expect(new Set(names).size).toBe(names.length);
+});
+
+for (const [name, width, height] of [["laptop", 1366, 768], ["small laptop", 1100, 650], ["phone", 360, 740]] as const) {
+  test(`the agent's steps are visible without scrolling: ${name}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await withAgent(page);
+    await page.getByRole("button", { name: "Check timetable" }).click();
+    await expect(page.getByRole("heading", { name: /The agent suggests/ })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Agent steps" })).toBeInViewport({ ratio: 0.95 });
+    await expect(page.getByText("Sent you a plan to approve.")).toBeInViewport();
+    await page.screenshot({ path: `.cache/shots/agent-${name.replace(" ", "-")}.png` });
+    await expectNoSeriousProblems(page);
+    expect(await noSidewaysScroll(page)).toBe(true);
+  });
+}
+
+test("the agent asks, saves replies and proposes, and a rejection makes it plan again", async ({ page }) => {
+  const requests = await withAgent(page);
+  await page.getByRole("button", { name: "Check timetable" }).click();
+  const proposal = page.getByRole("region", { name: /The agent suggests/ });
+  await expect(proposal).toContainText("Planned by the AI agent. Counts checked by plain code.");
+  await expect(page.getByText(/^Asked /).first()).toBeAttached();
+  await expect(page.getByText("Simulated messages. No real person is contacted.")).toBeVisible();
+  const first = await proposal.getByRole("list").textContent();
+
+  await page.getByRole("button", { name: "Reject with a reason" }).click();
+  await page.getByLabel("Why does this not work?").fill("The hall is closed that day.");
+  await page.getByRole("button", { name: "Send to the agent" }).click();
+  await expect(proposal.getByRole("list")).not.toHaveText(first!);
+  expect(requests[1].trigger).toBe("proposal_rejected");
+  expect(requests[1].rejected[0].reason).toBe("The hall is closed that day.");
+
+  await page.getByRole("button", { name: "Approve this change" }).click();
+  await expect(statusLine(page)).not.toHaveText(start);
+});
+
+test("says when the AI is unavailable and still gives a plain-code result", async ({ page }) => {
+  await page.getByRole("button", { name: "Check timetable" }).click();
+  await expect(page.getByText("The AI is unavailable right now.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Worked out by plain code, not AI.")).toBeVisible();
 });
 
 test("shows a different option before approval", async ({ page }) => {

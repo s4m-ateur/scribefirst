@@ -100,7 +100,7 @@ export interface Sitting {
 export interface SittingResult extends Sitting {
   slotKey: SlotKey;
   label: SittingLabel;
-  /** The scribe in the confirmed matching, or in the possible one while waiting. */
+  /** Covered: the scribe who takes it. Waiting: the one unknown scribe whose yes would settle it. */
   scribeId: string | null;
 }
 

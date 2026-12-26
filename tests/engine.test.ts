@@ -74,13 +74,11 @@ describe("coverage", () => {
         if (s.scribeId === null) continue;
         const scribe = state.scribes.find((x) => x.id === s.scribeId)!;
         const candidate = state.candidates.find((x) => x.id === s.candidateId)!;
-        expect(fitsCandidate(scribe, candidate, getRulePack(state))).toBe(true);
         const { status } = effectiveAvailability(scribe, s.slotKey, keys);
-        if (s.label === "Covered") {
-          expect(status).toBe("free");
-          expect(used.has(`${s.scribeId}|${s.slotKey}`)).toBe(false);
-          used.add(`${s.scribeId}|${s.slotKey}`);
-        } else expect(status).not.toBe("busy");
+        if (s.label === "Covered") expect(fitsCandidate(scribe, candidate, getRulePack(state))).toBe(true);
+        expect(status).toBe(s.label === "Covered" ? "free" : "unknown");
+        expect(used.has(`${s.scribeId}|${s.slotKey}`), "one scribe named twice in a slot").toBe(false);
+        used.add(`${s.scribeId}|${s.slotKey}`);
       }
     }
   });
@@ -122,6 +120,33 @@ describe("coverage", () => {
     );
     expect(sittings[0].label).toBe("Waiting for reply");
     expect(counts).toMatchObject({ confirmed: 0, possible: 1, waiting: 1, noScribe: 0 });
+  });
+
+  it("names the unknown scribe to wait for, not one who already covers somebody", () => {
+    // Only s1 can write for c2, but s1 already covers c1. A yes from s2 frees s1.
+    const state = makeState({
+      candidates: [makeCandidate({ id: "c1" }), makeCandidate({ id: "c2", language: "English" })],
+      scribes: [
+        makeScribe({ id: "s1", languages: ["Hindi", "English"], availability: { [KEY]: FREE } }),
+        makeScribe({ id: "s2" }),
+      ],
+    });
+    expect(checkCoverage(state).sittings.map((s) => [s.candidateId, s.label, s.scribeId])).toEqual([
+      ["c1", "Covered", "s1"],
+      ["c2", "Waiting for reply", "s2"],
+    ]);
+  });
+
+  it("covers everyone who waits when each named scribe says yes", () => {
+    for (const state of [createScenario(), ...SEEDS.map(randomState)]) {
+      const { counts, sittings } = checkCoverage(state);
+      const scribes = structuredClone(state.scribes);
+      for (const s of sittings) {
+        if (s.label !== "Waiting for reply") continue;
+        scribes.find((x) => x.id === s.scribeId)!.availability[s.slotKey] = FREE;
+      }
+      expect(checkCoverage({ ...state, scribes }).counts.covered).toBe(counts.covered + counts.waiting);
+    }
   });
 
   it("matches a brute-force count on 30 random cases", () => {
