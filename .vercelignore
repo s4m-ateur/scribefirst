@@ -1,0 +1,10 @@
+/node_modules
+/.next/
+/.cache/
+/.vercel
+/.claude
+/e2e
+/tests
+/scribefirst-build-brief.md
+.env*
+*.tsbuildinfo

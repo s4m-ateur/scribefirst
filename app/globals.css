@@ -7,12 +7,29 @@
   --color-line: #c9d3e0;
   --color-action: #1f4fd8;
   --color-covered: #0b6b4f;
+  --color-covered-tint: #e4f1ec;
   --color-waiting: #8a5a00;
+  --color-waiting-tint: #fbf1de;
   --color-noscribe: #b3261e;
+  --color-noscribe-tint: #fbe9e7;
   --font-sans: var(--font-atkinson), system-ui, sans-serif;
 }
 
 body {
   background: var(--color-page);
   color: var(--color-ink);
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-action);
+  outline-offset: 2px;
+}
+
+/* Only exam cards move. The rest of the page changes at once. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+}
+::view-transition-group(*) {
+  animation-duration: 450ms;
 }
