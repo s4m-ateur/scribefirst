@@ -8,3 +8,5 @@
 /scribefirst-build-brief.md
 .env*
 *.tsbuildinfo
+/CLAUDE.md
+/AGENTS.md
