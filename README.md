@@ -3,7 +3,7 @@
 **Other apps search for a scribe after the exam date is fixed. ScribeFirst fixes the date so that a scribe is available.**
 
 - **Live site:** https://scribefirst.vercel.app (no login)
-- **Video:** _link to be added_
+- **Video:** [Demo video (2 minutes)](https://drive.google.com/file/d/1yUdT-XQdKQVAafdHVpDuW0M6UgI2Fi6q/view?usp=sharing)
 
 ScribeFirst is an AI agent for exam coordinators. It checks a draft exam timetable for scribe shortages before it is published, asks scribes when they are free, and finds the smallest date change that helps. A person approves it.
 
