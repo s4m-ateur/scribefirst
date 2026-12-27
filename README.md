@@ -137,7 +137,7 @@ The tests use a scripted stand-in for Gemini, so they need no key.
 
 ## What already exists, and what is different here
 
-[Sahpathi](https://github.com/ivaibhavanand18/Sahpathi-for-Visually-impaired) and [Scribe4.me](https://apps.apple.com/bb/app/scribe4-me/id6742074403) connect students with volunteer scribes. Exam schedulers arrange dates, rooms and staff.
+[Sahpathi](https://github.com/ivaibhavanand18/Sahpathi-for-Visually-impaired) and [Scribe4.me](https://apps.apple.com/bb/app/scribe4-me/id6742074403) connect students with volunteer scribes. [ScribeSync](https://github.com/Mayank-iitj/ScribeSync) matches students with volunteer scribes and keeps standby scribes in case one cancels. Exam schedulers arrange dates, rooms and staff.
 
 We found none that plans the timetable around scribes. ScribeFirst works earlier, while the dates can still change.
 
